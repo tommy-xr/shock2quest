@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GameServer, lookQuat } from "../src/index.js";
+import { GameServer, lookQuat, type Vec3 } from "../src/index.js";
 import { setHandWorldPose } from "../src/vr-pose.js";
 import { add, aimVrHandAt, quatConjugate, quatRotate, sub } from "./helpers/vr-hand.js";
-import { drawPouchAmmo } from "./helpers/ammo-pouch.js";
-import { ammoOf, pullTrigger } from "./helpers/weapon.js";
+import { drawPouchAmmo, movePalmTo } from "./helpers/ammo-pouch.js";
+import { ammoOf, cycleToWeapon, pullTrigger } from "./helpers/weapon.js";
 
 const enabled = process.env.SHOCK2_E2E === "1";
 test("an unsqueezed pouch hand can trigger Rec1's elevator without drawing ammo", {
@@ -270,3 +270,85 @@ for (const [hand, spent] of [["left", 1], ["right", 12]] as const) {
     }
   });
 }
+
+for (const hand of ["left", "right"] as const) {
+  test(`${hand} pouch fans out stocked types; the badge under the hand is drawn and can be put back`, { skip: !enabled, timeout: 180_000 }, async () => {
+    await using game = await GameServer.launch({ mission: "debug_interactions", debugFlags: ["--vr"] });
+    await game.step({ frames: 30 });
+    const primary = hand === "left" ? "right" : "left";
+    const i = hand === "left" ? 0 : 1;
+    const gun = (await game.entities.list()).entities.find(e => e.template_id === -17)!;
+    await aimVrHandAt(game, gun.position, .2, 1, 0, { hand: primary });
+    await game.input.set(`${primary}_hand.position`, [primary === "left" ? -.3 : .3, 1, -.5]);
+    await game.input.set(`${primary}_hand.rotation`, [0, 0, 0, 1]);
+    const std = (await game.player.spawnItem(-1358)).entity_id;
+    await game.step({ frames: 5 });
+
+    const pouch = async () => (await game.info()).player.hand_feedback!.ammo_pouch!;
+    const held = async () => {
+      const player = (await game.info()).player;
+      return hand === "left" ? player.wielded_entity_id : player.right_hand_entity_id;
+    };
+    const moveTo = (target: Vec3) => movePalmTo(game, hand, target);
+
+    await game.input.set(`${hand}_hand.squeeze`, 0);
+    await moveTo((await pouch()).center!);
+    assert.deepEqual((await pouch()).fan, [], "one stocked type needs no fan");
+    const he = (await game.player.spawnItem(-32)).entity_id;
+    await game.step({ frames: 3 });
+
+    const fan = (await pouch()).fan;
+    assert.deepEqual(fan.map(slot => [slot.reserve, slot.chosen]), [[std, true], [he, false]], "the gun's type stays at the pouch");
+    const pulses = async () => (await game.info()).player.hand_feedback!.haptics!.sequence[i];
+    const before = await pulses();
+    await moveTo(fan[1].center);
+    assert.equal((await pouch()).offers[i]?.reserve, he);
+    assert.equal(await pulses(), before + 1, "crossing onto another type ticks once");
+
+    const stock = await game.player.inventory();
+    await game.input.set(`${hand}_hand.squeeze`, 1);
+    await game.step({ frames: 8 });
+    const clip = await held();
+    assert.ok(clip != null);
+    assert.equal((await game.entities.detail(clip)).template_id, -32, "the squeeze draws HE, not the gun's standard rounds");
+    assert.deepEqual((await pouch()).fan, [], "a full hand closes the fan");
+    await game.input.set(`${hand}_hand.squeeze`, 0);
+    await game.step({ frames: 5 });
+    assert.equal(await held(), null);
+    assert.equal((await game.player.inventory()).items.length, stock.items.length, "letting go where it was drawn returns it");
+
+    await moveTo((await pouch()).center!);
+    assert.equal((await pouch()).offers[i]?.reserve, std, "back at the pouch, a quick reload draws the gun's type");
+  });
+}
+
+test("the grenade launcher's five types each have a badge that draws them", { skip: !enabled, timeout: 180_000 }, async () => {
+  await using game = await GameServer.launch({ mission: "debug_weapons", debugFlags: ["--vr"] });
+  await game.step({ frames: 5 });
+  await game.player.setStats({ skills: { heavy_weapons: 6 } });
+  const gun = await cycleToWeapon(game, e => e.template_id === -21, { settleFrames: 90 });
+  await aimVrHandAt(game, gun.position, .45, 1, 0, { hand: "right" });
+  await game.step({ frames: 8 });
+  assert.equal((await game.info()).player.right_hand_entity_id, gun.id);
+  await game.input.set("right_hand.position", [.3, 1, -.5]);
+  await game.input.set("right_hand.rotation", [0, 0, 0, 1]);
+  for (const grenade of [-36, -37, -38, -39, -40]) await game.player.spawnItem(grenade);
+  await game.step({ frames: 5 });
+  const pouch = async () => (await game.info()).player.hand_feedback!.ammo_pouch!;
+  const drawn = new Set<number>();
+  for (let slot = 0; slot < 5; slot++) {
+    await movePalmTo(game, "left", (await pouch()).center!);
+    const { fan } = await pouch();
+    assert.equal(fan.length, 5);
+    await movePalmTo(game, "left", fan[slot].center);
+    await game.input.set("left_hand.squeeze", 1);
+    await game.step({ frames: 8 });
+    const clip = (await game.info()).player.wielded_entity_id;
+    assert.ok(clip != null, `slot ${slot} draws`);
+    drawn.add((await game.entities.detail(clip)).template_id!);
+    await game.input.set("left_hand.squeeze", 0);
+    await game.step({ frames: 5 });
+    assert.equal((await game.info()).player.wielded_entity_id, null, `slot ${slot} takes it back`);
+  }
+  assert.deepEqual([...drawn].sort(), [-36, -37, -38, -39, -40]);
+});

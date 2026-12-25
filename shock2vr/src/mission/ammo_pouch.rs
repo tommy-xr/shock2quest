@@ -1,7 +1,7 @@
 //! A shared belt pouch serves stocked compatible ammo for the opposite hand's gun.
 use super::{body_inventory::BodyPose, reload::PouchClip};
 use crate::{input_context::InputContext, vr_support::GripPose};
-use cgmath::{InnerSpace, Quaternion, Rotation, Vector3};
+use cgmath::{InnerSpace, Quaternion, Rotation, Vector3, vec3};
 use shipyard::EntityId;
 
 pub(super) fn radius() -> f32 {
@@ -17,10 +17,62 @@ pub(super) fn center_for(body: BodyPose) -> Vector3<f32> {
     )
 }
 
+/// Fan layout (m, degrees from straight ahead, clockwise). The arc leans right
+/// because the belt card rests on the pouch's left, and stays inside the
+/// pouch's own reach so no neighbouring slot changes.
+const FAN_RADIUS: f32 = 0.13;
+const FAN_START: f32 = -20.0;
+const FAN_STEP: f32 = 40.0;
+/// A neighbour must be this much closer (m) to take the highlight.
+const FAN_HYSTERESIS: f32 = 0.015;
+
+/// Where the fan puts offer `slot`: the default offer stays at the pouch, so a
+/// quick reload never has to aim, and the others arc in front of it.
+pub(super) fn fan_center(body: BodyPose, slot: usize) -> Vector3<f32> {
+    let center = center_for(body);
+    if slot == 0 {
+        return center;
+    }
+    let angle = body.yaw + (FAN_START + FAN_STEP * (slot - 1) as f32).to_radians();
+    center
+        + vec3(angle.sin(), 0.0, -angle.cos()) * FAN_RADIUS
+            / crate::world_scale::meters_per_world_unit()
+}
+
+/// Horizontal distance: badges float above the pouch, so height says nothing
+/// about which one a hand means.
+fn fan_distance(body: BodyPose, slot: usize, hand: Vector3<f32>) -> f32 {
+    let delta = hand - fan_center(body, slot);
+    delta.x.hypot(delta.z)
+}
+
+/// Squared distance to the nearest of `count` fan slots (the pouch itself when
+/// the fan is closed), for a neighbour deciding who a squeeze belongs to.
+pub(super) fn nearest_slot_distance2(body: BodyPose, count: usize, hand: Vector3<f32>) -> f32 {
+    (0..count.max(1))
+        .map(|slot| (hand - fan_center(body, slot)).magnitude2())
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// The fan slot a hand means, keeping `current` until another is clearly nearer.
+fn fan_choice(body: BodyPose, count: usize, current: usize, hand: Vector3<f32>) -> usize {
+    let current = if current < count { current } else { 0 };
+    let margin = FAN_HYSTERESIS / crate::world_scale::meters_per_world_unit();
+    (0..count)
+        .min_by(|a, b| fan_distance(body, *a, hand).total_cmp(&fan_distance(body, *b, hand)))
+        .filter(|slot| fan_distance(body, *slot, hand) + margin < fan_distance(body, current, hand))
+        .unwrap_or(current)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
-    Withdraw { weapon: EntityId },
-    Return { entity: EntityId },
+    Withdraw {
+        weapon: EntityId,
+        projectile: Option<i32>,
+    },
+    Return {
+        entity: EntityId,
+    },
     Empty,
 }
 
@@ -29,7 +81,11 @@ pub(super) struct AmmoPouch {
     pub center: Option<Vector3<f32>>,
     pub near: [bool; 2],
     pub blocks_grab: [bool; 2],
-    pub offers: [Option<PouchClip>; 2],
+    /// Per free hand: every type it could draw, default first.
+    pub offers: [Vec<PouchClip>; 2],
+    /// Per hand: the offer a squeeze would draw.
+    pub choice: [usize; 2],
+    body: Option<BodyPose>,
     pub refused: [bool; 2],
     pub incompatible: [bool; 2],
     pub refusal_flash: f32,
@@ -46,7 +102,9 @@ impl Default for AmmoPouch {
             center: None,
             near: [false; 2],
             blocks_grab: [false; 2],
-            offers: [None; 2],
+            offers: Default::default(),
+            choice: [0; 2],
+            body: None,
             refused: [false; 2],
             incompatible: [false; 2],
             refusal_flash: 0.0,
@@ -67,11 +125,12 @@ impl AmmoPouch {
         available: [bool; 2],
         weapons: [Option<EntityId>; 2],
         ammo: [bool; 2],
-        offers: [Option<PouchClip>; 2],
+        offers: [Vec<PouchClip>; 2],
         enabled: bool,
     ) -> [Option<Action>; 2] {
         self.enabled = enabled && body.is_some();
         self.center = body.map(center_for);
+        self.body = body;
         self.offers = offers;
         self.near = [false; 2];
         self.blocks_grab = [false; 2];
@@ -97,6 +156,12 @@ impl AmmoPouch {
                     (hand.position - center).magnitude2()
                         <= (radius() + super::body_inventory::hand_radius()).powi(2)
                 });
+            self.choice[i] = match body {
+                Some(body) if self.near[i] => {
+                    fan_choice(body, self.offers[i].len(), self.choice[i], hand.position)
+                }
+                _ => 0,
+            };
             self.incompatible[i] = self.near[i] && held[i].is_some() && !ammo[i];
             if tracked && !pressed {
                 self.consumed[i] = false;
@@ -113,9 +178,10 @@ impl AmmoPouch {
                     }
                 } else if can_draw && pressed && !self.pressed[i] {
                     self.consumed[i] = true;
-                    actions[i] = Some(match offers[i] {
-                        Some(_) => Action::Withdraw {
+                    actions[i] = Some(match self.chosen(i) {
+                        Some(offer) => Action::Withdraw {
                             weapon: weapons[i].unwrap(),
+                            projectile: offer.projectile,
                         },
                         None => Action::Empty,
                     });
@@ -129,6 +195,35 @@ impl AmmoPouch {
             };
         }
         actions
+    }
+
+    /// The offer hand `i` would draw.
+    pub fn chosen(&self, i: usize) -> Option<PouchClip> {
+        self.offers[i].get(self.choice[i]).copied()
+    }
+
+    /// The hand holding the fan open: free, at the pouch, with a choice to make.
+    pub fn fan_hand(&self) -> Option<usize> {
+        (0..2).find(|i| self.near[*i] && self.offers[*i].len() > 1)
+    }
+
+    /// The open fan's badges as (offer, world centre, highlighted).
+    pub fn fan(
+        &self,
+        position: Vector3<f32>,
+        rotation: Quaternion<f32>,
+    ) -> Vec<(PouchClip, Vector3<f32>, bool)> {
+        let (Some(hand), Some(body)) = (self.fan_hand(), self.body) else {
+            return vec![];
+        };
+        self.offers[hand]
+            .iter()
+            .enumerate()
+            .map(|(slot, offer)| {
+                let center = position + rotation.rotate_vector(fan_center(body, slot));
+                (*offer, center, slot == self.choice[hand])
+            })
+            .collect()
     }
 
     pub fn world_center(
@@ -149,7 +244,10 @@ impl AmmoPouch {
             "center": self.world_center(position, rotation).map(|p| [p.x,p.y,p.z]),
             "radius": radius(), "near": self.near, "refused": self.refused,
             "refusal_flash": self.refusal_flash, "incompatible": self.incompatible,
-            "offers": self.offers.map(|o| o.map(|o| serde_json::json!({
+            "fan": self.fan(position, rotation).iter().map(|(offer, center, chosen)| serde_json::json!({
+                "reserve": offer.reserve.inner() as i32, "center": [center.x, center.y, center.z], "chosen": chosen,
+            })).collect::<Vec<_>>(),
+            "offers": std::array::from_fn::<_, 2, _>(|i| self.chosen(i).map(|o| serde_json::json!({
                 "reserve": o.reserve.inner() as i32, "template": o.template, "rounds": o.rounds, "stock": o.stock
             })))
         })
@@ -204,7 +302,7 @@ mod tests {
                     [true; 2],
                     [None; 2],
                     [false; 2],
-                    [None; 2],
+                    Default::default(),
                     true,
                 ),
                 [None; 2]
@@ -224,7 +322,7 @@ mod tests {
             [true; 2],
             [None; 2],
             [false; 2],
-            [None; 2],
+            Default::default(),
             true,
         );
         assert_eq!(pouch.incompatible, [true, false]);
@@ -257,7 +355,7 @@ mod tests {
                 [available, false],
                 [Some(gun), None],
                 [false; 2],
-                [Some(offer), None],
+                [vec![offer], vec![]],
                 enabled,
             )[0]
         };
@@ -265,7 +363,10 @@ mod tests {
         input.left_hand.squeeze_value = 1.0;
         assert_eq!(
             update(&mut pouch, &input, true, true),
-            Some(Action::Withdraw { weapon: gun })
+            Some(Action::Withdraw {
+                weapon: gun,
+                projectile: Some(-362)
+            })
         );
         assert_eq!(update(&mut pouch, &input, true, true), None);
         update(&mut pouch, &input, true, false);
@@ -281,6 +382,74 @@ mod tests {
         assert_eq!(update(&mut pouch, &input, true, true), None);
         input.pose_tracking = None;
         assert_eq!(update(&mut pouch, &input, true, true), None);
+    }
+
+    #[test]
+    fn fan_draws_the_type_under_the_hand_and_defaults_at_the_pouch() {
+        let mut world = World::new();
+        let gun = world.add_entity(());
+        let offers: Vec<_> = [-1, -2, -3, -4, -5]
+            .map(|projectile| PouchClip {
+                projectile: Some(projectile),
+                reserve: world.add_entity(()),
+                template: projectile,
+                rounds: 1,
+                stock: 1,
+            })
+            .into();
+        for yaw in [0.0, 1.1] {
+            let mut input = InputContext::default();
+            let body = BodyPose {
+                head: input.head.position,
+                yaw,
+            };
+            for slot in 0..offers.len() {
+                let mut pouch = AmmoPouch::default();
+                let mut update = |input: &InputContext| {
+                    pouch.update(
+                        input,
+                        Some(body),
+                        [None, Some(gun)],
+                        [true, false],
+                        [Some(gun), None],
+                        [false; 2],
+                        [offers.clone(), vec![]],
+                        true,
+                    )[0]
+                };
+                // At the badge, which floats above its slot.
+                input.left_hand.position = fan_center(body, slot) + vec3(0.0, 0.1, 0.0);
+                input.left_hand.squeeze_value = 0.0;
+                assert_eq!(update(&input), None);
+                input.left_hand.squeeze_value = 1.0;
+                assert_eq!(
+                    update(&input),
+                    Some(Action::Withdraw {
+                        weapon: gun,
+                        projectile: offers[slot].projectile
+                    }),
+                    "slot {slot}"
+                );
+                assert_eq!(
+                    pouch
+                        .fan(vec3(0.0, 0.0, 0.0), Quaternion::new(1.0, 0.0, 0.0, 0.0))
+                        .len(),
+                    5
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fan_highlight_does_not_flicker_between_neighbours() {
+        let body = BodyPose {
+            head: vec3(0.0, 0.0, 0.0),
+            yaw: 0.0,
+        };
+        let middle = (fan_center(body, 1) + fan_center(body, 2)) / 2.0;
+        assert_eq!(fan_choice(body, 5, 1, middle), 1);
+        assert_eq!(fan_choice(body, 5, 2, middle), 2);
+        assert_eq!(fan_choice(body, 1, 2, middle), 0, "stale choice resets");
     }
 
     #[test]
@@ -312,7 +481,7 @@ mod tests {
                     [true; 2],
                     [Some(gun); 2],
                     [false; 2],
-                    [Some(offer); 2],
+                    [vec![offer], vec![offer]],
                     true,
                 )[hand]
             };
@@ -338,7 +507,10 @@ mod tests {
             set_hand(&mut input, 1.0, 1.0);
             assert_eq!(
                 update(&mut pouch, &input),
-                Some(Action::Withdraw { weapon: gun })
+                Some(Action::Withdraw {
+                    weapon: gun,
+                    projectile: Some(-362)
+                })
             );
             assert!(pouch.blocks_grab[hand], "actual pouch squeeze claims input");
             set_hand(&mut input, 0.0, 0.0);
@@ -368,7 +540,7 @@ mod tests {
                     [false; 2],
                     [None; 2],
                     [true, false],
-                    [None; 2],
+                    Default::default(),
                     true
                 )[0],
                 None
@@ -383,7 +555,7 @@ mod tests {
                 [false; 2],
                 [None; 2],
                 [true, false],
-                [None; 2],
+                Default::default(),
                 true
             )[0],
             Some(Action::Return { entity: clip })
@@ -397,7 +569,7 @@ mod tests {
                 [true; 2],
                 [Some(clip), None],
                 [false; 2],
-                [None; 2],
+                Default::default(),
                 true
             )[0],
             Some(Action::Empty)
@@ -410,7 +582,7 @@ mod tests {
             [true; 2],
             [Some(clip), None],
             [false; 2],
-            [None; 2],
+            Default::default(),
             true,
         );
         assert!(
@@ -424,7 +596,7 @@ mod tests {
             [true; 2],
             [Some(clip), None],
             [false; 2],
-            [None; 2],
+            Default::default(),
             false,
         );
         assert!(
@@ -439,7 +611,7 @@ mod tests {
             [true; 2],
             [Some(clip), None],
             [false; 2],
-            [None; 2],
+            Default::default(),
             true,
         );
         assert!(!pouch.blocks_grab[0]);

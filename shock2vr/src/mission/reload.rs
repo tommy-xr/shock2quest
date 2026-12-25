@@ -335,32 +335,50 @@ pub(crate) fn reserve_count(world: &World, projectile: Option<i32>) -> u32 {
     })
 }
 
+/// The pouch's default offer: the selected type, else the next stocked one.
 pub(crate) fn reserve_clip_for_pouch(world: &World, weapon: EntityId) -> Option<PouchClip> {
-    if crate::wielded_weapon::is_energy_weapon(world, weapon) {
-        let reserve = reserve_batteries(world).into_iter().next()?;
-        return Some(PouchClip {
-            projectile: None,
-            reserve,
-            template: crate::scripts::script_util::entity_class_template_id(world, reserve)?,
-            rounds: 1,
-            stock: clip_rounds(world, reserve),
-        });
-    }
+    pouch_offers(world, weapon).into_iter().next()
+}
 
-    // Prefer the selected type, then walk the authored cycle order, skipping
-    // empty/incompatible stock. This is an offer only: the loaded magazine's
-    // selection changes through normal insertion, never by converting rounds.
+/// Every stocked ammo type `weapon` takes, one offer each: the selected type
+/// first, then the authored cycle order. These are offers only: the loaded
+/// magazine's selection changes through normal insertion, never by converting
+/// rounds.
+pub(crate) fn pouch_offers(world: &World, weapon: EntityId) -> Vec<PouchClip> {
+    if crate::wielded_weapon::is_energy_weapon(world, weapon) {
+        return battery_offer(world).into_iter().collect();
+    }
     let projectiles = crate::scripts::script_util::ordered_projectile_links(world, weapon);
     let selected = selected_ammo_index(world, weapon);
-    let (index, projectile, templates, reserve) = (0..projectiles.len()).find_map(|offset| {
-        let index = (selected + offset) % projectiles.len();
-        let projectile = projectiles[index].0;
-        let templates = clip_templates_for_projectile(world, projectile)?;
-        let reserve = compatible_reserve_items(world, &templates)
-            .into_iter()
-            .next()?;
-        Some((index, projectile, templates, reserve))
-    })?;
+    (0..projectiles.len())
+        .filter_map(|offset| {
+            let index = (selected + offset) % projectiles.len();
+            clip_offer(world, weapon, projectiles[index].0, index == selected)
+        })
+        .collect()
+}
+
+fn battery_offer(world: &World) -> Option<PouchClip> {
+    let reserve = reserve_batteries(world).into_iter().next()?;
+    Some(PouchClip {
+        projectile: None,
+        reserve,
+        template: crate::scripts::script_util::entity_class_template_id(world, reserve)?,
+        rounds: 1,
+        stock: clip_rounds(world, reserve),
+    })
+}
+
+fn clip_offer(
+    world: &World,
+    weapon: EntityId,
+    projectile: i32,
+    is_selected: bool,
+) -> Option<PouchClip> {
+    let templates = clip_templates_for_projectile(world, projectile)?;
+    let reserve = compatible_reserve_items(world, &templates)
+        .into_iter()
+        .next()?;
     let class = crate::scripts::script_util::entity_class_template_id(world, reserve)?;
     let clips = world.borrow::<UniqueView<GlobalProjectileClips>>().ok()?;
     let hierarchy = world
@@ -394,7 +412,7 @@ pub(crate) fn reserve_clip_for_pouch(world: &World, weapon: EntityId) -> Option<
             .and_then(|states| states.get(weapon).ok().map(|state| state.ammo))
             .unwrap_or(0);
         if setting.clip > 0 {
-            let needed = if index == selected && ammo > 0 && ammo < setting.clip {
+            let needed = if is_selected && ammo > 0 && ammo < setting.clip {
                 setting.clip - ammo
             } else {
                 setting.clip
@@ -795,6 +813,23 @@ mod tests {
             assert_eq!(selected_ammo_index(&f.world, f.weapon), selected);
             assert_eq!(f.ammo(), 7);
         }
+    }
+
+    #[test]
+    fn pouch_offers_every_stocked_type_selected_first() {
+        let mut f = Fixture::new(7, 1);
+        let std = f.reserve(STD_CLIP, 24);
+        assert_eq!(pouch_offers(&f.world, f.weapon).len(), 1);
+        let he = f.reserve(HE_CLIP, 24);
+        let offers = pouch_offers(&f.world, f.weapon);
+        // Only the loaded type tops off; another type replaces the magazine.
+        assert_eq!(
+            offers
+                .iter()
+                .map(|offer| (offer.reserve, offer.rounds))
+                .collect::<Vec<_>>(),
+            [(he, 5), (std, 12)]
+        );
     }
 
     #[test]
