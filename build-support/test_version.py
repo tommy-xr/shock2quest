@@ -17,6 +17,8 @@ class BuildVersionTests(unittest.TestCase):
             (crate / "src").mkdir(parents=True)
             (root / "build-support").mkdir()
             shutil.copyfile(SOURCE, root / "build-support/version.rs")
+            # Outside the repo, Cargo would otherwise be the machine's default version.
+            shutil.copyfile(SOURCE.parents[1] / "rust-toolchain.toml", root / "rust-toolchain.toml")
             (crate / "Cargo.toml").write_text(
                 '[package]\nname="stamp-test"\nversion="0.1.0"\nedition="2021"\n'
             )
