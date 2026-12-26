@@ -93,6 +93,36 @@ test("a full gun offers a spare clip whose B-cycle returns rounds to their stack
   assert.ok(!(await game.entities.list()).entities.some(e => e.id === clip), "the returned split clip must merge away");
 });
 
+for (const [hand, button] of [["left", "LeftHandUpperButton"], ["right", "RightHandUpperButton"]] as const) {
+  test(`${hand} clip with no other type to swap to says so`, { skip: !enabled, timeout: 180_000 }, async () => {
+    await using game = await GameServer.launch({ mission: "debug_interactions", debugFlags: ["--vr"] });
+    await game.step({ frames: 30 });
+    const primary = hand === "left" ? "right" : "left";
+    const gun = (await game.entities.list()).entities.find(e => e.template_id === -17)!;
+    await aimVrHandAt(game, gun.position, .2, 1, 0, { hand: primary });
+    await game.input.set(`${primary}_hand.position`, [primary === "left" ? -.3 : .3, 1, -.5]);
+    await game.input.set(`${primary}_hand.rotation`, [0, 0, 0, 1]);
+    await game.player.spawnItem(-31);
+    await game.step({ frames: 5 });
+    const { entityId: clip } = await drawPouchAmmo(game, hand);
+    const rounds = await carriedRounds(game);
+    const clipRounds = async () => Number((await game.entities.detail(clip)).properties.find(p => p.name === "StackCount")?.value);
+    const inClip = await clipRounds();
+    assert.ok(inClip > 0);
+    const before = Math.max(0, ...(await game.audio.recent()).sounds.map(sound => sound.sequence));
+    await game.input.trigger(button);
+    await game.step({ frames: 5 });
+    const played = (await game.audio.recent()).sounds.filter(sound => sound.sequence > before);
+    // `repfail`, the game's refusal chime, resolves to the `noinvrm` sample.
+    assert.ok(played.some(sound => sound.sample === "noinvrm"), "the refusal is audible");
+    assert.ok((await game.ui.state()).messages.includes("No other compatible ammo in your backpack"));
+    const player = (await game.info()).player;
+    assert.equal(hand === "left" ? player.wielded_entity_id : player.right_hand_entity_id, clip, "the clip stays in the hand");
+    assert.equal(await clipRounds(), inClip, "with its rounds");
+    assert.deepEqual(await carriedRounds(game), rounds);
+  });
+}
+
 for (const [hand, spent] of [["left", 5], ["right", 9]] as const) {
   test(`${hand} pouch top-off consumes the drawn clip without leftovers`, { skip: !enabled, timeout: 180_000 }, async () => {
     await using game = await GameServer.launch({ mission: "debug_interactions", debugFlags: ["--vr"] });
