@@ -7,6 +7,19 @@ import { drawPouchAmmo, movePalmTo } from "./helpers/ammo-pouch.js";
 import { ammoOf, cycleToWeapon, pullTrigger } from "./helpers/weapon.js";
 
 const enabled = process.env.SHOCK2_E2E === "1";
+
+/** Rounds in the backpack by ammo template. */
+async function carriedRounds(game: GameServer): Promise<Record<string, number>> {
+  const rounds: Record<string, number> = {};
+  for (const item of (await game.player.inventory()).items) {
+    if (item.location !== "inventory") continue;
+    const detail = await game.entities.detail(item.entity_id);
+    const count = detail.properties.find(p => p.name === "StackCount");
+    if (count) rounds[String(detail.template_id)] = (rounds[String(detail.template_id)] ?? 0) + Number(count.value);
+  }
+  return rounds;
+}
+
 test("an unsqueezed pouch hand can trigger Rec1's elevator without drawing ammo", {
   skip: !enabled, timeout: 180_000,
 }, async () => {
@@ -295,17 +308,19 @@ for (const hand of ["left", "right"] as const) {
     await moveTo((await pouch()).center!);
     assert.deepEqual((await pouch()).fan, [], "one stocked type needs no fan");
     const he = (await game.player.spawnItem(-32)).entity_id;
+    // More than one magazine, so some is left after loading it below.
+    for (let i = 0; i < 2; i++) await game.player.spawnItem(-32);
     await game.step({ frames: 3 });
 
     const fan = (await pouch()).fan;
     assert.deepEqual(fan.map(slot => [slot.reserve, slot.chosen]), [[std, true], [he, false]], "the gun's type stays at the pouch");
     const pulses = async () => (await game.info()).player.hand_feedback!.haptics!.sequence[i];
     const before = await pulses();
-    await moveTo(fan[1].center);
+    await moveTo(fan[1].badge);
     assert.equal((await pouch()).offers[i]?.reserve, he);
     assert.equal(await pulses(), before + 1, "crossing onto another type ticks once");
 
-    const stock = await game.player.inventory();
+    const rounds = await carriedRounds(game);
     await game.input.set(`${hand}_hand.squeeze`, 1);
     await game.step({ frames: 8 });
     const clip = await held();
@@ -315,10 +330,32 @@ for (const hand of ["left", "right"] as const) {
     await game.input.set(`${hand}_hand.squeeze`, 0);
     await game.step({ frames: 5 });
     assert.equal(await held(), null);
-    assert.equal((await game.player.inventory()).items.length, stock.items.length, "letting go where it was drawn returns it");
+    assert.deepEqual(await carriedRounds(game), rounds, "letting go where it was drawn returns every round");
 
     await moveTo((await pouch()).center!);
     assert.equal((await pouch()).offers[i]?.reserve, std, "back at the pouch, a quick reload draws the gun's type");
+
+    // The whole point of #2377: pick HE off the fan and load it.
+    const player = async () => (await game.info()).player;
+    const gunAmmo = async () => ammoOf(await game.entities.detail(gun.id));
+    assert.equal(await gunAmmo(), 12);
+    await moveTo((await pouch()).fan[1].badge);
+    await game.input.set(`${hand}_hand.squeeze`, 1);
+    await game.step({ frames: 8 });
+    const he2 = (await held())!;
+    for (let tries = 0; tries < 6; tries++) {
+      const item = (await game.entities.list()).entities.find(e => e.id === he2);
+      if (!item) break;
+      const anchor = (await game.entities.detail(gun.id)).magazine_anchor!;
+      const now = (await game.input.state())[`${hand}_hand`].position;
+      await game.input.set(`${hand}_hand.position`, add(now, quatRotate(quatConjugate((await player()).rotation), sub(anchor, item.position))));
+      await game.step({ frames: 3 });
+    }
+    const loaded = await gunAmmo();
+    assert.deepEqual(await carriedRounds(game), { ...rounds, "-32": rounds["-32"] - loaded, "-1358": rounds["-1358"] + 12 }, "HE went in; the 12 standard rounds came back");
+    await game.input.set(`${hand}_hand.squeeze`, 0);
+    await moveTo((await pouch()).center!);
+    assert.equal((await pouch()).offers[i]?.reserve, he, "the pouch now offers HE first");
   });
 }
 
@@ -344,28 +381,35 @@ test("the grenade launcher's five badges each draw their type beside a stocked c
   await game.input.set("right_hand.rotation", [0, 0, 0, 1]);
   for (const grenade of [-36, -37, -38, -39, -40]) await game.player.spawnItem(grenade);
   await game.step({ frames: 5 });
-  // Hands reach for the badge, which floats 10 cm above its slot.
-  for (const lift of [0, .13]) {
-    const drawn = new Set<number>();
-    for (let slot = 0; slot < 5; slot++) {
-      await movePalmTo(game, "left", (await feedback()).ammo_pouch!.center!);
-      const { fan } = (await feedback()).ammo_pouch!;
-      assert.equal(fan.length, 5);
-      await movePalmTo(game, "left", add(fan[slot].center, [0, lift, 0]));
-      await game.input.set("left_hand.squeeze", 1);
-      await game.step({ frames: 8 });
-      const clip = (await game.info()).player.wielded_entity_id;
-      assert.ok(clip != null, `slot ${slot} draws`);
-      drawn.add((await game.entities.detail(clip)).template_id!);
-      await game.input.set("left_hand.squeeze", 0);
-      await game.step({ frames: 5 });
-      assert.equal((await game.info()).player.wielded_entity_id, null, `slot ${slot} takes it back`);
-    }
-    assert.deepEqual([...drawn].sort(), [-36, -37, -38, -39, -40], `lift ${lift}`);
+  const palmTo = (target: Vec3) => movePalmTo(game, "left", target);
+  const squeeze = async (value: number) => {
+    await game.input.set("left_hand.squeeze", value);
+    await game.step({ frames: 8 });
+    return (await game.info()).player.wielded_entity_id;
+  };
+  const template = async (id: number) => (await game.entities.detail(id)).template_id;
+  const rounds = await carriedRounds(game);
+  await palmTo((await feedback()).ammo_pouch!.center!);
+  const { fan } = (await feedback()).ammo_pouch!;
+  const types = await Promise.all(fan.map(slot => template(slot.reserve)));
+  assert.deepEqual([...types].sort(), [-36, -37, -38, -39, -40]);
+  // Badge to badge without going back to the pouch, both ways round, then at
+  // the places beneath the badges.
+  const stops = fan.map((slot, i) => [i, slot.badge] as const);
+  for (const [slot, target] of [...stops, ...[...stops].reverse(), ...fan.map((slot, i) => [i, slot.center] as const)]) {
+    await palmTo(target);
+    const clip = await squeeze(1);
+    assert.ok(clip != null, `slot ${slot} draws`);
+    assert.equal(await template(clip), types[slot], `slot ${slot} draws its own type`);
+    assert.equal(await squeeze(0), null, `slot ${slot} takes it back`);
+    assert.deepEqual(await carriedRounds(game), rounds, `slot ${slot} loses no rounds`);
     assert.deepEqual((await feedback()).chest_slots!.items, docked, "the hypo stays put");
   }
+  // Arriving from outside, the fan is closed: the mount is all there is.
+  await game.input.set("left_hand.position", [-.6, 1, -.4]);
+  await game.step({ frames: 5 });
   await movePalmTo(game, "left", (await feedback()).chest_slots!.centers![0]);
   await game.input.set("left_hand.squeeze", 1);
   await game.step({ frames: 8 });
-  assert.equal((await game.info()).player.wielded_entity_id, hypo.id, "the chest slot still draws at its own centre");
+  assert.equal((await game.info()).player.wielded_entity_id, hypo.id, "a closed fan leaves the chest slot alone");
 });

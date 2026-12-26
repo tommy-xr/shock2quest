@@ -17,57 +17,79 @@ pub(super) fn center_for(body: BodyPose) -> Vector3<f32> {
     )
 }
 
-/// Fan layout (m, degrees from straight ahead, clockwise). The arc leans right
-/// because the belt card rests on the pouch's left, and stays inside the
-/// pouch's own reach so no neighbouring slot changes.
-const FAN_RADIUS: f32 = 0.13;
-const FAN_START: f32 = -20.0;
-const FAN_STEP: f32 = 40.0;
+/// Where a badge floats relative to the point it stands for (m).
+const BADGE_LIFT: f32 = 0.10;
+const BADGE_FORWARD: f32 = 0.04;
+/// `badge_frame` offset for any pouch badge, resting or fanned.
+pub(super) const BADGE_OFFSET: Vector3<f32> = vec3(0.0, BADGE_LIFT, -BADGE_FORWARD);
+
+/// Fan arc (m, degrees clockwise from straight ahead): far enough forward to
+/// clear the chest mounts, and turned slightly right, away from the belt card.
+const FAN_RADIUS: f32 = 0.16;
+const FAN_MIDDLE: f32 = 7.0;
+const FAN_STEP: f32 = 28.0;
 /// A neighbour must be this much closer (m) to take the highlight.
 const FAN_HYSTERESIS: f32 = 0.015;
 
-/// Where the fan puts offer `slot`: the default offer stays at the pouch, so a
-/// quick reload never has to aim, and the others arc in front of it.
-pub(super) fn fan_center(body: BodyPose, slot: usize) -> Vector3<f32> {
+fn world_units(meters: f32) -> f32 {
+    meters / crate::world_scale::meters_per_world_unit()
+}
+
+/// Where a fan of `count` puts offer `slot`: the default offer stays at the
+/// pouch and the others arc in front of it.
+fn fan_center(body: BodyPose, slot: usize, count: usize) -> Vector3<f32> {
     let center = center_for(body);
     if slot == 0 {
         return center;
     }
-    let angle = body.yaw + (FAN_START + FAN_STEP * (slot - 1) as f32).to_radians();
-    center
-        + vec3(angle.sin(), 0.0, -angle.cos()) * FAN_RADIUS
-            / crate::world_scale::meters_per_world_unit()
+    let from_middle = slot as f32 - count as f32 / 2.0;
+    let angle = body.yaw + (FAN_MIDDLE + FAN_STEP * from_middle).to_radians();
+    center + vec3(angle.sin(), 0.0, -angle.cos()) * world_units(FAN_RADIUS)
 }
 
-/// Horizontal distance: badges float above the pouch, so height says nothing
-/// about which one a hand means.
-fn fan_distance(body: BodyPose, slot: usize, hand: Vector3<f32>) -> f32 {
-    let delta = hand - fan_center(body, slot);
-    delta.x.hypot(delta.z)
+/// Where that offer's badge is drawn, which is what a hand aims for.
+fn badge_center(body: BodyPose, slot: usize, count: usize) -> Vector3<f32> {
+    fan_center(body, slot, count)
+        + vec3(
+            body.yaw.sin() * BADGE_FORWARD,
+            BADGE_LIFT,
+            -body.yaw.cos() * BADGE_FORWARD,
+        ) / crate::world_scale::meters_per_world_unit()
 }
 
-/// Squared distance to the nearest of `count` fan slots (the pouch itself when
-/// the fan is closed), for a neighbour deciding who a squeeze belongs to.
-pub(super) fn nearest_slot_distance2(body: BodyPose, count: usize, hand: Vector3<f32>) -> f32 {
+/// Whether a palm is within reach of the pouch or, with its fan open, of any
+/// of the `count` places it holds.
+pub(super) fn reaches(body: BodyPose, count: usize, hand: Vector3<f32>) -> bool {
+    let reach = radius() + super::body_inventory::hand_radius();
+    (0..count.max(1)).any(|slot| (hand - fan_center(body, slot, count)).magnitude() <= reach)
+}
+
+/// Distance to the nearest place or badge of a fan of `count` (just the pouch
+/// when closed), for a neighbour deciding who a squeeze belongs to.
+pub(super) fn nearest_distance(body: BodyPose, count: usize, hand: Vector3<f32>) -> f32 {
     (0..count.max(1))
-        .map(|slot| (hand - fan_center(body, slot)).magnitude2())
+        .flat_map(|slot| {
+            [
+                fan_center(body, slot, count),
+                badge_center(body, slot, count),
+            ]
+        })
+        .map(|target| (hand - target).magnitude())
         .fold(f32::INFINITY, f32::min)
 }
 
-/// The fan slot a hand means, keeping `current` until another is clearly nearer.
+/// The fan slot a hand means, keeping `current` until another is clearly
+/// nearer. Height is ignored: a hand may reach for the badge or beneath it.
 fn fan_choice(body: BodyPose, count: usize, current: usize, hand: Vector3<f32>) -> usize {
+    let distance = |slot: usize| {
+        let delta = hand - badge_center(body, slot, count);
+        delta.x.hypot(delta.z)
+    };
     let current = if current < count { current } else { 0 };
-    let margin = FAN_HYSTERESIS / crate::world_scale::meters_per_world_unit();
     (0..count)
-        .min_by(|a, b| fan_distance(body, *a, hand).total_cmp(&fan_distance(body, *b, hand)))
-        .filter(|slot| fan_distance(body, *slot, hand) + margin < fan_distance(body, current, hand))
+        .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
+        .filter(|slot| distance(*slot) + world_units(FAN_HYSTERESIS) < distance(current))
         .unwrap_or(current)
-}
-
-/// Whether a palm is within reach of the pouch, and so of its whole fan.
-pub(super) fn reaches(body: BodyPose, hand: Vector3<f32>) -> bool {
-    (hand - center_for(body)).magnitude2()
-        <= (radius() + super::body_inventory::hand_radius()).powi(2)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +113,9 @@ pub(super) struct AmmoPouch {
     pub offers: [Vec<PouchClip>; 2],
     /// Per hand: the offer a squeeze would draw.
     pub choice: [usize; 2],
+    /// Per hand: how many places its open fan holds; 0 while closed. Outlives a
+    /// draw, so letting go of the clip where it was taken returns it.
+    pub open: [usize; 2],
     body: Option<BodyPose>,
     pub refused: [bool; 2],
     pub incompatible: [bool; 2],
@@ -111,6 +136,7 @@ impl Default for AmmoPouch {
             blocks_grab: [false; 2],
             offers: Default::default(),
             choice: [0; 2],
+            open: [0; 2],
             body: None,
             refused: [false; 2],
             incompatible: [false; 2],
@@ -159,12 +185,15 @@ impl AmmoPouch {
                 // An empty hand ignores the pouch unless the other hand has a gun.
                 && (held[i].is_some() || weapons[i].is_some())
                 && !self.shoulder_priority[i]
-                && active_center.is_some_and(|center| {
-                    (hand.position - center).magnitude2()
-                        <= (radius() + super::body_inventory::hand_radius()).powi(2)
-                });
+                && active_center.is_some()
+                && body.is_some_and(|body| reaches(body, self.open[i], hand.position));
+            self.open[i] = match held[i] {
+                _ if !self.near[i] => 0,
+                None => self.offers[i].len(),
+                Some(_) => self.open[i],
+            };
             self.choice[i] = match body {
-                Some(body) if self.near[i] => {
+                Some(body) if self.near[i] && held[i].is_none() => {
                     fan_choice(body, self.offers[i].len(), self.choice[i], hand.position)
                 }
                 _ => 0,
@@ -214,7 +243,7 @@ impl AmmoPouch {
         (0..2).find(|i| self.near[*i] && self.offers[*i].len() > 1)
     }
 
-    /// The open fan's badges as (offer, world centre, highlighted).
+    /// The open fan's badges as (offer, world centre of its place, highlighted).
     pub fn fan(
         &self,
         position: Vector3<f32>,
@@ -227,7 +256,8 @@ impl AmmoPouch {
             .iter()
             .enumerate()
             .map(|(slot, offer)| {
-                let center = position + rotation.rotate_vector(fan_center(body, slot));
+                let center =
+                    position + rotation.rotate_vector(fan_center(body, slot, self.open[hand]));
                 (*offer, center, slot == self.choice[hand])
             })
             .collect()
@@ -251,9 +281,15 @@ impl AmmoPouch {
             "center": self.world_center(position, rotation).map(|p| [p.x,p.y,p.z]),
             "radius": radius(), "near": self.near, "refused": self.refused,
             "refusal_flash": self.refusal_flash, "incompatible": self.incompatible,
-            "fan": self.fan(position, rotation).iter().map(|(offer, center, chosen)| serde_json::json!({
-                "reserve": offer.reserve.inner() as i32, "center": [center.x, center.y, center.z], "chosen": chosen,
-            })).collect::<Vec<_>>(),
+            "fan": self.fan(position, rotation).iter().enumerate().map(|(slot, (offer, center, chosen))| {
+                let badge = self.body.map(|body| {
+                    position + rotation.rotate_vector(badge_center(body, slot, self.open[self.fan_hand().unwrap_or(0)]))
+                });
+                serde_json::json!({
+                    "reserve": offer.reserve.inner() as i32, "center": [center.x, center.y, center.z],
+                    "badge": badge.map(|p| [p.x, p.y, p.z]), "chosen": chosen,
+                })
+            }).collect::<Vec<_>>(),
             "offers": std::array::from_fn::<_, 2, _>(|i| self.chosen(i).map(|o| serde_json::json!({
                 "reserve": o.reserve.inner() as i32, "template": o.template, "rounds": o.rounds, "stock": o.stock
             })))
@@ -424,9 +460,15 @@ mod tests {
                         true,
                     )[0]
                 };
-                // At the badge, which floats above its slot.
-                input.left_hand.position = fan_center(body, slot) + vec3(0.0, 0.1, 0.0);
+                // Open at the pouch, then reach a little past the drawn badge.
                 input.left_hand.squeeze_value = 0.0;
+                input.left_hand.position = center_for(body);
+                for _ in 0..2 {
+                    assert_eq!(update(&input), None);
+                }
+                let badge = badge_center(body, slot, offers.len());
+                let past = badge - center_for(body);
+                input.left_hand.position = badge + past.normalize_to(world_units(0.03));
                 assert_eq!(update(&input), None);
                 input.left_hand.squeeze_value = 1.0;
                 assert_eq!(
@@ -453,7 +495,13 @@ mod tests {
             head: vec3(0.0, 0.0, 0.0),
             yaw: 0.0,
         };
-        let middle = (fan_center(body, 1) + fan_center(body, 2)) / 2.0;
+        for from in 0..5 {
+            for to in 0..5 {
+                let hand = badge_center(body, to, 5);
+                assert_eq!(fan_choice(body, 5, from, hand), to, "{from} to {to}");
+            }
+        }
+        let middle = (badge_center(body, 1, 5) + badge_center(body, 2, 5)) / 2.0;
         assert_eq!(fan_choice(body, 5, 1, middle), 1);
         assert_eq!(fan_choice(body, 5, 2, middle), 2);
         assert_eq!(fan_choice(body, 1, 2, middle), 0, "stale choice resets");

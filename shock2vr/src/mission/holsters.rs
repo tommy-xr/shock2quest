@@ -609,9 +609,10 @@ pub(super) struct Holsters {
     pub body_pose: Option<super::body_inventory::BodyPose>,
     /// Hands at another target sharing this heading (ammo pouch, chest mounts).
     pub near_other_target: [bool; 2],
+    /// Per hand: whether it could use the ammo pouch right now.
     pub pouch_priority: [bool; 2],
-    /// Chest only, per hand that could use the ammo pouch: its open fan slots.
-    pub pouch_rival: [Option<usize>; 2],
+    /// Per hand: places in its open ammo fan; 0 while closed.
+    pub pouch_open: [usize; 2],
     pub shoulder_priority: [bool; 2],
     yaw: Option<f32>,
     pub centers: Option<[Vector3<f32>; 2]>,
@@ -634,7 +635,7 @@ impl Default for Holsters {
             body_pose: None,
             near_other_target: [false; 2],
             pouch_priority: [false; 2],
-            pouch_rival: [None; 2],
+            pouch_open: [0; 2],
             shoulder_priority: [false; 2],
             yaw: None,
             centers: None,
@@ -974,25 +975,26 @@ impl Holsters {
             let pressed = hand.squeeze_value >= 0.5;
             // Calibration can put a thigh target over the ammo pouch. An empty
             // hand with an opposite gun uses the pouch there, never both slots.
-            let at_pouch = self.pouch_priority[i]
-                && held[i].is_none()
-                && super::ammo_pouch::reaches(self.body_pose.unwrap(), hand.position);
-            // Outer fanned badges float beside a chest mount: the nearer one
-            // wins, and the chest never refuses a clip the pouch would take.
-            let pouch_nearer = self.pouch_rival[i].is_some_and(|slots| {
-                let body = self.body_pose.unwrap();
-                let chest = centers
-                    .iter()
-                    .map(|center| (hand.position - center).magnitude2())
-                    .fold(f32::INFINITY, f32::min);
-                super::ammo_pouch::reaches(body, hand.position)
+            let body = self.body_pose.unwrap();
+            let pouch_reachable = self.pouch_priority[i]
+                && super::ammo_pouch::reaches(body, self.pouch_open[i], hand.position);
+            let at_pouch = pouch_reachable && !self.chest && held[i].is_none();
+            // A chest mount overlaps the pouch's reach: the nearer target wins,
+            // and the chest never refuses a clip the pouch would take. A closed
+            // fan has no outer badges to compete with, so a hand arriving there
+            // gets the mount.
+            let pouch_nearer = |slot: usize| {
+                self.chest
+                    && pouch_reachable
                     && ((held[i].is_some() && !eligible[i])
-                        || super::ammo_pouch::nearest_slot_distance2(body, slots, hand.position)
-                            < chest)
-            });
+                        || super::ammo_pouch::nearest_distance(
+                            body,
+                            self.pouch_open[i],
+                            hand.position,
+                        ) < (hand.position - centers[slot]).magnitude())
+            };
             self.near[i] = (tracked
                 && !at_pouch
-                && !pouch_nearer
                 && !self.shoulder_priority[i]
                 && (held[i].is_none() || weapons[i] || eligible[i]))
                 .then(|| {
@@ -1011,6 +1013,7 @@ impl Holsters {
                                 .magnitude2()
                                 .total_cmp(&(hand.position - centers[*b]).magnitude2())
                         })
+                        .filter(|slot| !pouch_nearer(*slot))
                 })
                 .flatten();
             if let Some(slot) = self.near[i] {

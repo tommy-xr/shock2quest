@@ -824,7 +824,13 @@ export interface PlayerSnapshot {
       refused: [boolean, boolean];
       /** One badge per stocked ammo type while a free hand is at the pouch
        * with a choice to make; empty otherwise. */
-      fan: { reserve: number; center: Vec3; chosen: boolean }[];
+      fan: {
+        reserve: number;
+        /** The place itself, and the badge drawn above it. */
+        center: Vec3;
+        badge: Vec3;
+        chosen: boolean;
+      }[];
       /** Per hand: what a squeeze would draw now. */
       offers: [{reserve: number; template: number; rounds: number; stock: number} | null, {reserve: number; template: number; rounds: number; stock: number} | null];
     };

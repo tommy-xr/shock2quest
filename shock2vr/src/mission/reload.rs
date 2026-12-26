@@ -337,25 +337,31 @@ pub(crate) fn reserve_count(world: &World, projectile: Option<i32>) -> u32 {
 
 /// The pouch's default offer: the selected type, else the next stocked one.
 pub(crate) fn reserve_clip_for_pouch(world: &World, weapon: EntityId) -> Option<PouchClip> {
-    pouch_offers(world, weapon).into_iter().next()
+    pouch_offers(world, weapon).next()
 }
 
 /// Every stocked ammo type `weapon` takes, one offer each: the selected type
 /// first, then the authored cycle order. These are offers only: the loaded
 /// magazine's selection changes through normal insertion, never by converting
-/// rounds.
-pub(crate) fn pouch_offers(world: &World, weapon: EntityId) -> Vec<PouchClip> {
-    if crate::wielded_weapon::is_energy_weapon(world, weapon) {
-        return battery_offer(world).into_iter().collect();
-    }
-    let projectiles = crate::scripts::script_util::ordered_projectile_links(world, weapon);
+/// rounds. Lazy, as each offer searches the backpack.
+pub(crate) fn pouch_offers(
+    world: &World,
+    weapon: EntityId,
+) -> impl Iterator<Item = PouchClip> + '_ {
+    let energy = crate::wielded_weapon::is_energy_weapon(world, weapon);
+    let projectiles = if energy {
+        vec![]
+    } else {
+        crate::scripts::script_util::ordered_projectile_links(world, weapon)
+    };
     let selected = selected_ammo_index(world, weapon);
-    (0..projectiles.len())
-        .filter_map(|offset| {
+    let battery = energy.then(|| battery_offer(world)).flatten();
+    battery
+        .into_iter()
+        .chain((0..projectiles.len()).filter_map(move |offset| {
             let index = (selected + offset) % projectiles.len();
-            clip_offer(world, weapon, projectiles[index].0, index == selected)
-        })
-        .collect()
+            clip_offer(world, weapon, projectiles[index].0, offset == 0)
+        }))
 }
 
 fn battery_offer(world: &World) -> Option<PouchClip> {
@@ -819,13 +825,11 @@ mod tests {
     fn pouch_offers_every_stocked_type_selected_first() {
         let mut f = Fixture::new(7, 1);
         let std = f.reserve(STD_CLIP, 24);
-        assert_eq!(pouch_offers(&f.world, f.weapon).len(), 1);
+        assert_eq!(pouch_offers(&f.world, f.weapon).count(), 1);
         let he = f.reserve(HE_CLIP, 24);
-        let offers = pouch_offers(&f.world, f.weapon);
         // Only the loaded type tops off; another type replaces the magazine.
         assert_eq!(
-            offers
-                .iter()
+            pouch_offers(&f.world, f.weapon)
                 .map(|offer| (offer.reserve, offer.rounds))
                 .collect::<Vec<_>>(),
             [(he, 5), (std, 12)]

@@ -36,8 +36,8 @@ pub(crate) fn requires_scan(world: &World, entity: EntityId) -> bool {
 pub(super) struct PersonalCard {
     pub center: Option<Vector3<f32>>,
     pub device_mode: bool,
-    /// Per hand: fanned ammo slots it could draw from; 0 while the fan is closed.
-    pub pouch_slots: [usize; 2],
+    /// Per hand: places in its open ammo fan; 0 while closed.
+    pub pouch_open: [usize; 2],
     pub hand: Option<usize>,
     belt_yaw: f32,
     rest_pose: crate::vr_belt::BeltCardPose,
@@ -61,7 +61,7 @@ impl Default for PersonalCard {
         Self {
             center: None,
             device_mode: false,
-            pouch_slots: [0; 2],
+            pouch_open: [0; 2],
             hand: None,
             belt_yaw: 0.0,
             rest_pose: Default::default(),
@@ -192,10 +192,10 @@ impl PersonalCard {
                         <= 0.05 / crate::world_scale::meters_per_world_unit()
                             + super::body_inventory::hand_radius()
                         && body.is_none_or(|body| {
-                            (hand.position - center).magnitude2()
-                                < super::ammo_pouch::nearest_slot_distance2(
+                            (hand.position - center).magnitude()
+                                < super::ammo_pouch::nearest_distance(
                                     body,
-                                    self.pouch_slots[i],
+                                    self.pouch_open[i],
                                     hand.position,
                                 )
                         })

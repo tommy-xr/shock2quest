@@ -6775,6 +6775,7 @@ impl MissionCore {
             held[1 - i].filter(|gun| self.magazine_capacity(*gun).is_some())
         });
         self.holsters.pouch_priority = pouch_weapons.map(|weapon| weapon.is_some());
+        self.holsters.pouch_open = self.ammo_pouch.open;
         self.holsters.near_other_target =
             std::array::from_fn(|i| self.ammo_pouch.near[i] || self.chest_slots.near[i].is_some());
         self.holsters.load_poses(asset_cache);
@@ -6826,23 +6827,17 @@ impl MissionCore {
                 })
             })
         });
-        // Fanned ammo slots each hand could draw from; 0 while the fan is closed.
-        let fan_slots: [usize; 2] = std::array::from_fn(|i| {
-            if self.ammo_pouch.near[i] {
-                self.ammo_pouch.offers[i].len()
-            } else {
-                0
-            }
-        });
         let holds_ammo = held.map(|item| {
             item.is_some_and(|item| {
                 super::reload::is_ammo_clip(&self.world, item)
                     || super::reload::is_portable_battery(&self.world, item)
             })
         });
-        self.chest_slots.pouch_rival = std::array::from_fn(|i| {
-            (body_gear && (holds_ammo[i] || (held[i].is_none() && pouch_weapons[i].is_some())))
-                .then_some(fan_slots[i])
+        self.chest_slots.pouch_open = self.ammo_pouch.open;
+        self.chest_slots.pouch_priority = std::array::from_fn(|i| {
+            body_gear
+                && !self.use_mode
+                && (holds_ammo[i] || (held[i].is_none() && pouch_weapons[i].is_some()))
         });
         let mut chest_actions = self.chest_slots.update(
             &body_input,
@@ -6917,7 +6912,7 @@ impl MissionCore {
             .advance_downloads(tick.elapsed.as_secs_f32());
         self.personal_card.load_pose(asset_cache);
         self.personal_card.device_mode = device_opted_in;
-        self.personal_card.pouch_slots = fan_slots;
+        self.personal_card.pouch_open = self.ammo_pouch.open;
         let returned_to_belt = self.personal_card.update(
             &body_input,
             self.holsters.body_pose,
@@ -6956,10 +6951,18 @@ impl MissionCore {
                 .then_some(pouch_weapons[i])
                 .flatten()
                 .map_or_else(Vec::new, |gun| {
+                    // The rest only matter once a hand is there to choose.
+                    let shown = if self.ammo_pouch.near[i] {
+                        usize::MAX
+                    } else {
+                        1
+                    };
                     super::reload::pouch_offers(&self.world, gun)
+                        .take(shown)
+                        .collect()
                 })
         });
-        let fan_before = (self.ammo_pouch.fan_hand(), self.ammo_pouch.choice);
+        let choice_before = self.ammo_pouch.choice;
         self.ammo_pouch.refusal_flash =
             (self.ammo_pouch.refusal_flash - tick.elapsed.as_secs_f32()).max(0.0);
         let pouch_actions = self.ammo_pouch.update(
@@ -6974,8 +6977,7 @@ impl MissionCore {
         );
         // Tick as the hand crosses between fanned ammo types.
         if let Some(i) = self.ammo_pouch.fan_hand()
-            && fan_before.0 == Some(i)
-            && fan_before.1[i] != self.ammo_pouch.choice[i]
+            && choice_before[i] != self.ammo_pouch.choice[i]
         {
             effects.push(Effect::HandHaptic {
                 hand: if i == 0 {
@@ -19352,7 +19354,7 @@ impl MissionCore {
                         let plate = super::body_gear_feedback::badge_frame(
                             center,
                             root_rotation,
-                            vec3(0.0, 0.10, -0.04),
+                            super::ammo_pouch::BADGE_OFFSET,
                         );
                         let mut objects = super::body_gear_feedback::item_badge(
                             icon.as_deref(),
@@ -20292,7 +20294,6 @@ impl MissionCore {
             return vec![];
         }
         let Some(offer) = super::reload::pouch_offers(&self.world, weapon)
-            .into_iter()
             .find(|offer| offer.projectile == projectile)
         else {
             return vec![];
