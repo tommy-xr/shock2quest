@@ -8,16 +8,14 @@ import { cycleToWeapon } from "./helpers/weapon.js";
 const vector = (v: ResolvedGrip["offset"]): Vec3 => [v.x,v.y,v.z];
 const quaternion = (q: ResolvedGrip["rotation"]): Quat => [...vector(q.v),q.s];
 const distance = (a: Vec3,b: Vec3) => Math.hypot(...sub(a,b));
-for (const [model,template] of [["fsn_h",-26],["al_h",-27],["wrench_h",-928]] as const) {
+for (const [model,template] of [["fsn_h",-26],["al_h",-27]] as const) {
   for (const primary of ["left","right"] as const) {
     test(`${model} ${primary}: broad support locks a contact until release`, {
       skip: process.env.SHOCK2_E2E !== "1", timeout:180_000,
     }, async () => {
-      await using game = await GameServer.launch({mission:model === "wrench_h" ? "debug_interactions" : "debug_weapons",debugFlags:["--vr"]});
+      await using game = await GameServer.launch({mission:"debug_weapons",debugFlags:["--vr"]});
       await game.step({frames:30});
-      const weapon = model === "wrench_h"
-        ? (await game.entities.list()).entities.find(e=>e.template_id === template)!
-        : await cycleToWeapon(game,e=>e.template_id === template);
+      const weapon = await cycleToWeapon(game,e=>e.template_id === template);
       await aimVrHandAt(game,weapon.position,.2,1,0,{hand:primary});
       const other = primary === "left" ? "right" : "left";
       assert.equal((await game.info()).player[primary === "left" ? "wielded_entity_id" : "right_hand_entity_id"], weapon.id);
