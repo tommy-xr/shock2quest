@@ -69,6 +69,13 @@ class BuildVersionTests(unittest.TestCase):
             self.assertEqual(build(), ["dev", commit, "false"])
             self.assertEqual(output.stat().st_mtime_ns, modified,
                              "unchanged builds must keep the cached build stamp")
+            # A stale timestamp makes a plain `git status` rewrite the watched index.
+            os.utime(root / "asset.txt")
+            self.assertEqual(build(), ["dev", commit, "false"])
+            modified = output.stat().st_mtime_ns
+            self.assertEqual(build(), ["dev", commit, "false"])
+            self.assertEqual(output.stat().st_mtime_ns, modified,
+                             "stamping must not trigger the next stamp")
             (root / "asset.txt").write_text("edited")
             self.assertEqual(build(), ["dev", commit, "true"])
             run("git", "add", "asset.txt")
