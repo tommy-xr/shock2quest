@@ -5,7 +5,7 @@
 use cgmath::{Deg, Euler, InnerSpace, Quaternion, Rotation, Vector3, Zero, vec3};
 use shock2vr::{
     Handedness,
-    vr_grip::{FingerPose, GripSurface, ResolvedGrip},
+    vr_grip::{FingerPose, GripSurface, MIN_THUMB_CURL, ResolvedGrip},
 };
 
 use crate::{Skin, mm};
@@ -47,6 +47,14 @@ struct Move {
     pull: f32,
 }
 
+/// `curls` moved by `by`, within what a finger can do (`valid_finger_curls`).
+fn bent(curls: [f32; 5], by: [f32; 5]) -> [f32; 5] {
+    std::array::from_fn(|i| {
+        let open = if i == 0 { MIN_THUMB_CURL } else { 0.0 };
+        (curls[i] + by[i]).clamp(open, 1.0)
+    })
+}
+
 pub struct Refiner<'a> {
     pub surface: &'a GripSurface,
     pub hand: Handedness,
@@ -73,18 +81,14 @@ impl Refiner<'_> {
             trigger_curls,
         } = &mut grip.fingers
         {
-            for (curl, by) in curls.iter_mut().zip(at.curls) {
-                *curl += by;
-            }
             if let Some(pulled) = trigger_curls {
-                *pulled = [
-                    curls[0],
-                    (pulled[1] + at.pull).max(curls[1] + 0.08),
-                    curls[2],
-                    curls[3],
-                    curls[4],
-                ];
+                // The pulled index stays further in than the waiting one.
+                let travel = (pulled[1] - curls[1]).min(0.08);
+                let index = (pulled[1] + at.pull).max(curls[1] + at.curls[1] + travel);
+                *pulled = bent(*pulled, at.curls);
+                pulled[1] = index.clamp(0.0, 1.0);
             }
+            *curls = bent(*curls, at.curls);
         }
         grip
     }

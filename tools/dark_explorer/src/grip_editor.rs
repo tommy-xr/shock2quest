@@ -1746,11 +1746,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The readout is the game's aim error (`weapon_muzzle`), so the shipped
+    /// The readout is the game's aim error (`weapon_muzzle`), so an unturned
     /// shotgun grip reads straight and a turned one reads its turn; the
     /// preview's lines run from the glove's origin and from the muzzle.
     #[test]
-    fn the_aim_readout_is_the_games_aim_for_the_shipped_shotgun_grip() {
+    fn the_aim_readout_is_the_games_aim_for_an_unturned_shotgun_grip() {
         use cgmath::{EuclideanSpace, Rotation, Rotation3, point3, vec3};
         let grip = unturned_shotgun_grip();
         // The right-hand shotgun fires down its model's -X.

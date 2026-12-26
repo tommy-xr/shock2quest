@@ -319,7 +319,8 @@ every weapon one- and two-handed, trigger open and pressed, from nine cameras,
 and writes clipping depths and gaps to `report.json`. Pose by eye from the
 images and use the numbers only as a check: a hand with no clipping can still
 sit beside the handle. `--refine` then trims clipping with small moves off the
-pose; look again afterwards.
+primary poses (mirrored to the other hand; support poses stay) and writes the
+library beside the images; look again before copying it to `assets/`.
 
 Models with the same geometry share one grip: `assets/vr-grip-classes.json`
 lists each class as an array whose **first model is canonical**. Every grip

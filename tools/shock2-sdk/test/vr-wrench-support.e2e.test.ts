@@ -26,7 +26,9 @@ for (const primary of ["right", "left"] as const) {
       await game.input.set(`${primary}_hand.position`, [0,1,-.5]);
       await game.input.set(`${primary}_hand.rotation`, [0,0,0,1]);
       await game.input.set(`${other}_hand.squeeze`, 0);
-      await game.step({frames:90});
+      // The teleported player is still rising to rest height for a while; the
+      // primary palm must hold still below.
+      await game.step({frames:300});
       const grip = async (): Promise<HandGrip> => (await game.info()).player.hand_grips.find(g => g.hand === primary)!;
       const before = await grip();
       assert.ok(before?.support, "weapon publishes its prepared support socket");
@@ -78,7 +80,9 @@ for (const primary of ["right", "left"] as const) {
       assert.ok(releasing.support!.blend > 0,"support release blends instead of snapping");
       assert.equal((await game.info()).player[owned],weapon.id);
       await game.step({frames:60});
-      assert.ok(distance(vector((await grip()).support!.model_position),vector(before.support.model_position)) < .001);
+      // Off its palm, not the world: stepping back out nudges the player.
+      const offPalm = (g: HandGrip) => sub(vector(g.support!.model_position),vector(g.support!.primary_palm));
+      assert.ok(distance(offPalm(await grip()),offPalm(before)) < .001);
       // Over-separation ends support; moving back while squeezed does not reattach.
       await place(socketHand);
       await game.input.set(`${other}_hand.squeeze`,1);
@@ -145,8 +149,13 @@ test("physical wrench glove stays attached during walking and wall contact", {
     await game.step({frames:1});
     await check();
   }
+  // The wrench can snag on a prop short of the wall and slip free later: read
+  // where it is only once it rests against the wall.
+  const wrenchX = async () => vector((await check()).support!.model_position)[0];
+  for (let waited=0;waited<300 && await wrenchX()>-12.4;waited+=10) await game.step({frames:10});
   await game.step({frames:30});
   const blocked = await check();
+  assert.ok(vector(blocked.support!.model_position)[0] < -12.4,"wrench reaches the wall");
   const player = (await game.info()).player;
   const trackedModel = add(player.position,quatRotate(player.rotation,add([-3,1,0],vector(blocked.grip!.offset))));
   assert.ok(distance(trackedModel,vector(blocked.support!.model_position)) > .5,"wall actually blocks the weapon away from the tracked target");

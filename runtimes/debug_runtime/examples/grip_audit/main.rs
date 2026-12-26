@@ -11,29 +11,26 @@ use cgmath::{InnerSpace, Matrix3, Matrix4, One, Quaternion, Rotation, Vector3, v
 use clap::Parser;
 use dark::{
     glb_model::GlbModel,
-    importers::{
-        GLB_MODELS_IMPORTER, GLOVE_WEAPON_IMPORTER, skinned_point, skinned_vertices_from_glb_bytes,
-    },
+    importers::{GLB_MODELS_IMPORTER, GLOVE_WEAPON_IMPORTER, skinned_vertices_from_glb_bytes},
 };
 use engine::{
     assets::asset_cache::AssetCache,
-    scene::{SceneObject, VertexPosition, VertexPositionTextureSkinnedNormal, color_material},
+    scene::{SceneObject, VertexPositionTextureSkinnedNormal},
 };
 use glfw::Context as _;
 use shock2vr::{
-    GloveRenderer, HandLight, Handedness, METERS_PER_WORLD_UNIT,
+    GloveRenderer, HandLight, Handedness, METERS_PER_WORLD_UNIT, PHALANX_JOINTS,
     hand_pose::{HandPoseRetarget, Pose},
-    vr_grip::{FingerPose, GripKinematics, GripLibrary, GripSurface, ResolvedGrip, glove_to_hand},
+    posed_skin,
+    vr_grip::{
+        FingerPose, GripKinematics, GripLibrary, GripSurface, ResolvedGrip, hand_model_mirror,
+    },
     vr_support::{GripPose, SupportProfile},
     weapon_muzzle::aim_error_deg,
 };
 
 mod refine;
 
-const WEAPONS: [&str; 14] = [
-    "atek_h", "lasehand", "empgun_h", "ar15_h", "sg_h", "gren_h", "sfg_h", "fsn_h", "al_h",
-    "viro_h", "wrench_h", "rapier_h", "shard_h", "psword_h",
-];
 const REGIONS: [&str; 6] = ["thumb", "index", "middle", "ring", "pinky", "palm"];
 const GLOVE_MODEL: &str = "vr_glove_model.glb";
 
@@ -54,28 +51,17 @@ struct Args {
     views: Vec<String>,
     #[arg(long, default_value_t = 420)]
     size: u32,
-    /// Also draw the hands the weapon's artist modelled ("authored-*.png")
-    #[arg(long)]
-    authored: bool,
     /// Measure only, no images
     #[arg(long)]
     no_images: bool,
-    /// Close the fingers onto the weapon before measuring (the grip tools'
-    /// Unbury then Tighten) and write both libraries to <output>
-    #[arg(long)]
-    tighten: bool,
-    /// Clean up the libraries' poses with small moves (`Refiner`) before
-    /// measuring, and write both libraries to <output>. Only the first hand's
-    /// primary grips move: mirror them to the other hand afterwards
+    /// Clean up the primary grips with small moves (`Refiner`) before
+    /// measuring, and write the library to <output>. The first hand's pose is
+    /// refined and mirrored to the other; support grips stay as they are
     #[arg(long)]
     refine: bool,
     /// Moves `--refine` tries per weapon
     #[arg(long, default_value_t = 250)]
     evals: usize,
-    /// Also write each weapon's triangles, in the frame grips are in, to
-    /// <output>/<model>.json
-    #[arg(long)]
-    geometry: bool,
     /// Receives <model>/<state>-<view>.png and report.json
     #[arg(long)]
     output: PathBuf,
@@ -107,24 +93,13 @@ impl Skin {
     /// Each vertex in the glove's frame, with its `REGIONS` index.
     fn posed(&mut self, fingers: &FingerPose, hand: Handedness) -> Vec<(Vector3<f32>, usize)> {
         let pose = Pose::from_finger_bones(&fingers.rest_bones());
-        self.retarget.apply(&pose, &mut self.model);
-        let palette = self.model.get_skinning_matrices();
-        let to_hand = glove_to_hand(hand);
-        self.vertices
-            .iter()
-            .filter_map(|vertex| {
-                let point = to_hand * skinned_point(vertex, &palette)?.to_homogeneous();
-                let heaviest = (0..4)
-                    .max_by(|&a, &b| vertex.bone_weights[a].total_cmp(&vertex.bone_weights[b]))?;
-                let region = match vertex.bone_indices[heaviest] {
-                    2..=5 => 0,
-                    7..=10 => 1,
-                    12..=15 => 2,
-                    17..=20 => 3,
-                    22..=25 => 4,
-                    _ => 5,
-                };
-                Some((point.truncate(), region))
+        posed_skin(&mut self.model, &self.retarget, &self.vertices, &pose, hand)
+            .into_iter()
+            .map(|(point, joint)| {
+                let finger = PHALANX_JOINTS
+                    .iter()
+                    .position(|joints| (joints.start..=joints.end).contains(&joint));
+                (point, finger.unwrap_or(5))
             })
             .collect()
     }
@@ -162,33 +137,6 @@ fn measure(
         })
         .collect::<serde_json::Map<_, _>>()
         .into()
-}
-
-/// `grip`'s fingers opened out of the weapon, then closed onto it: the rest
-/// pose, then the trigger pose's index.
-fn tighten(
-    surface: &GripSurface,
-    glove: &mut GloveRenderer,
-    hand: Handedness,
-    grip: &ResolvedGrip,
-) -> ResolvedGrip {
-    let mut grip = grip.clone();
-    let trigger = grip.fingers.has_trigger_pose();
-    for (pressed, fingers) in [
-        (false, [true; 5]),
-        (true, [false, true, false, false, false]),
-    ] {
-        if pressed && !trigger {
-            continue;
-        }
-        grip = surface
-            .unbury(&grip, pressed, fingers, |b| glove.finger_chains(b, hand))
-            .grip;
-        grip = surface
-            .tighten(&grip, pressed, fingers, |b| glove.finger_chains(b, hand))
-            .grip;
-    }
-    grip
 }
 
 struct Camera {
@@ -390,7 +338,7 @@ fn glove_objects(glove: &mut GloveRenderer, hand: &Hand, fingers: &FingerPose) -
 fn main() -> Result<()> {
     let args = Args::parse();
     let mut weapons: GripLibrary = serde_json::from_slice(&std::fs::read(&args.weapon_library)?)?;
-    let mut supports: BTreeMap<String, SupportProfile> =
+    let supports: BTreeMap<String, SupportProfile> =
         serde_json::from_slice(&std::fs::read(&args.support_library)?)?;
     std::fs::create_dir_all(&args.output)?;
 
@@ -421,7 +369,10 @@ fn main() -> Result<()> {
 
     let mut report = serde_json::Map::new();
     let models: Vec<String> = if args.models.is_empty() {
-        WEAPONS.map(str::to_owned).to_vec()
+        let mut all: Vec<_> = weapons.entries.iter().map(|e| e.model.clone()).collect();
+        all.sort();
+        all.dedup();
+        all
     } else {
         args.models.clone()
     };
@@ -434,32 +385,14 @@ fn main() -> Result<()> {
                 "right" => Handedness::Right,
                 other => anyhow::bail!("Unknown hand {other}"),
             };
-            let other = match hand {
-                Handedness::Left => Handedness::Right,
-                Handedness::Right => Handedness::Left,
-            };
-            let (triangles, arms, _) = shock2vr::vr_weapon_grip::inputs(&mut cache, &file, hand)
+            let (triangles, _, _) = shock2vr::vr_weapon_grip::inputs(&mut cache, &file, hand)
                 .with_context(|| format!("{name}: no weapon geometry"))?;
-            if args.geometry && drawn == 0 {
-                let points: Vec<[f32; 3]> = triangles
-                    .iter()
-                    .flatten()
-                    .map(|p| [p.x, p.y, p.z])
-                    .collect();
-                std::fs::write(
-                    args.output.join(format!("{name}.json")),
-                    serde_json::to_string(&points)?,
-                )?;
-            }
             let surface = GripSurface::new(&triangles).context("Unusable surface")?;
             let entry = weapons
                 .entries
                 .iter_mut()
                 .find(|e| e.model == *name && e.hand == *hand_name)
                 .with_context(|| format!("{name}/{hand_name}: no grip"))?;
-            if args.tighten {
-                entry.grip = tighten(&surface, &mut glove, hand, &entry.grip);
-            }
             if args.refine && drawn == 0 {
                 let refiner = refine::Refiner {
                     surface: &surface,
@@ -472,6 +405,22 @@ fn main() -> Result<()> {
                 println!("{name} primary fit {before:.1} -> {after:.1}");
             }
             let grip = entry.grip.clone();
+            if args.refine && drawn == 0 {
+                let mirrored = shock2vr::vr_weapon_grip::named_model_mirror(name)
+                    .and_then(|mirror| hand_model_mirror(mirror, hand.other()))
+                    .and_then(|mirror| grip.mirrored(mirror))
+                    .with_context(|| format!("{name}: no mirrored grip"))?;
+                let other = if hand == Handedness::Left {
+                    "right"
+                } else {
+                    "left"
+                };
+                for entry in &mut weapons.entries {
+                    if entry.model == *name && entry.hand == other {
+                        entry.grip = mirrored.clone();
+                    }
+                }
+            }
             let turn = grip.hand_rotation;
             let gun = GripPose {
                 position: turn.rotate_vector(grip.offset),
@@ -485,24 +434,19 @@ fn main() -> Result<()> {
                 },
                 grip: grip.clone(),
             };
-            let support = match supports.get_mut(name) {
+            let support = match supports.get(name) {
                 Some(profile) => {
                     let mirror = shock2vr::vr_weapon_grip::model_mirror(&mut cache, &file)
                         .context("No model mirror")?;
                     let anchor = profile.anchor_in_frame(hand, mirror) * grip.item_scale;
-                    let pose = profile.glove_pose(hand, gun, &grip, rig(other), anchor);
+                    let pose = profile.glove_pose(hand, gun, &grip, rig(hand.other()), anchor);
                     let back = pose.rotation.conjugate();
                     let mut held = grip.clone();
                     held.offset = back.rotate_vector(gun.position - pose.position);
                     held.rotation = back * gun.rotation;
                     held.fingers = profile.fingers.clone();
-                    // The support pose is shared: fit it as the first hand sees it.
-                    if args.tighten && drawn == 0 {
-                        held = tighten(&surface, &mut glove, other, &held);
-                        profile.fingers = held.fingers.clone();
-                    }
                     Some(Hand {
-                        side: other,
+                        side: hand.other(),
                         pose,
                         grip: held,
                     })
@@ -581,30 +525,6 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            if draw && args.authored && !arms.is_empty() {
-                let mut objects = gun_objects.clone();
-                let vertices: Vec<_> = arms
-                    .iter()
-                    .map(|p| VertexPosition {
-                        position: (gun_transform * p.to_homogeneous()).truncate(),
-                    })
-                    .collect();
-                objects.push(SceneObject::new(
-                    color_material::create_shaded_grid(vec3(0.85, 0.62, 0.48)),
-                    Box::new(engine::scene::mesh::create(vertices)),
-                ));
-                let posed = skin.posed(&grip.fingers.at(0.0), hand);
-                let near = sphere(posed.iter().map(|(p, _)| primary.pose.point(*p)));
-                let wide = sphere(gun_points());
-                for camera in cameras(hand).iter().filter(|c| wanted(c)) {
-                    let frame = match camera.name {
-                        "wide" => wide,
-                        _ => (near.0, near.1 * 0.9),
-                    };
-                    let path = folder.join(format!("authored-{}.png", camera.name));
-                    target.shoot(&*engine, &objects, camera, frame, &path)?;
-                }
-            }
             by_hand.insert(
                 hand_name.clone(),
                 serde_json::json!({
@@ -623,14 +543,10 @@ fn main() -> Result<()> {
         args.output.join("report.json"),
         serde_json::to_string_pretty(&report)?,
     )?;
-    if args.tighten || args.refine {
+    if args.refine {
         std::fs::write(
             args.output.join("vr-weapon-grips.json"),
             serde_json::to_string_pretty(&weapons)? + "\n",
-        )?;
-        std::fs::write(
-            args.output.join("vr-support-grips.json"),
-            serde_json::to_string_pretty(&supports)? + "\n",
         )?;
     }
     Ok(())

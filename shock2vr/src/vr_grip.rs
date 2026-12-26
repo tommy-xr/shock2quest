@@ -3193,6 +3193,12 @@ mod tests {
                 "{}",
                 entry.model
             );
+            assert!(
+                mirrored.hand_rotation.dot(left.hand_rotation).abs() > 1.0 - 1e-6,
+                "{}",
+                entry.model
+            );
+            assert_eq!(mirrored.fingers, left.fingers, "{}", entry.model);
         }
     }
 
