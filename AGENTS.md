@@ -313,6 +313,14 @@ later asset edits. To pose with a tracked hand while the other holds a
 controller, run `cargo dvr features set multimodal on` (Quest multimodal; off by
 default).
 
+To judge weapon grips without a headset, render them:
+`cargo run -p debug_runtime --example grip_audit -- --output /tmp/grips` draws
+every weapon one- and two-handed, trigger open and pressed, from nine cameras,
+and writes clipping depths and gaps to `report.json`. Pose by eye from the
+images and use the numbers only as a check: a hand with no clipping can still
+sit beside the handle. `--refine` then trims clipping with small moves off the
+pose; look again afterwards.
+
 Models with the same geometry share one grip: `assets/vr-grip-classes.json`
 lists each class as an array whose **first model is canonical**. Every grip
 lookup, headset save, Explorer edit and `merge-grips` uses the canonical

@@ -1666,6 +1666,15 @@ impl GripSurface {
         na::Point3::new(q.x, q.y, q.z)
     }
 
+    /// How far `p` (glove frame) is off the item `grip` holds, in world units:
+    /// negative inside it. What `grip_audit` measures the glove's skin with.
+    pub fn signed_distance(&self, grip: &ResolvedGrip, p: Vector3<f32>) -> f32 {
+        let p = self.item_local(grip, p);
+        let surface = self.mesh.project_local_point(&p, false).point;
+        let distance = (p - surface).norm() * grip.item_scale;
+        if self.inside(p) { -distance } else { distance }
+    }
+
     /// How deep `chain` is through the item (world units, negative), if it
     /// is: an element within its radius of the surface (by how much), or a
     /// sphere's centre further inside the item than that (its distance in,
