@@ -88,7 +88,6 @@ runs:
         export CXXFLAGS_x86_64_unknown_linux_gnu="-I${FFMPEG_ROOT}/include"
 
         # Set bindgen environment for header discovery
-        export FFMPEG_INCLUDE_DIR="${FFMPEG_ROOT}/include"
         export BINDGEN_EXTRA_CLANG_ARGS="-I${FFMPEG_ROOT}/include --sysroot=${ARM64_TOOLCHAIN}/sysroot --target=aarch64-linux-android"
 
         # Find libclang path dynamically with better fallbacks
@@ -166,6 +165,5 @@ runs:
         echo "CXXFLAGS_aarch64_linux_android=--sysroot=${ARM64_TOOLCHAIN}/sysroot -fPIC" >> $GITHUB_ENV
         echo "CFLAGS_x86_64_unknown_linux_gnu=-I${FFMPEG_ROOT}/include" >> $GITHUB_ENV
         echo "CXXFLAGS_x86_64_unknown_linux_gnu=-I${FFMPEG_ROOT}/include" >> $GITHUB_ENV
-        echo "FFMPEG_INCLUDE_DIR=${FFMPEG_ROOT}/include" >> $GITHUB_ENV
         echo "BINDGEN_EXTRA_CLANG_ARGS=-I${FFMPEG_ROOT}/include --sysroot=${ARM64_TOOLCHAIN}/sysroot --target=aarch64-linux-android" >> $GITHUB_ENV
         echo "LIBCLANG_PATH=${LIBCLANG_PATH}" >> $GITHUB_ENV
