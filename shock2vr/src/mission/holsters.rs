@@ -610,6 +610,8 @@ pub(super) struct Holsters {
     /// Hands at another target sharing this heading (ammo pouch, chest mounts).
     pub near_other_target: [bool; 2],
     pub pouch_priority: [bool; 2],
+    /// Chest only, per hand that could use the ammo pouch: its open fan slots.
+    pub pouch_rival: [Option<usize>; 2],
     pub shoulder_priority: [bool; 2],
     yaw: Option<f32>,
     pub centers: Option<[Vector3<f32>; 2]>,
@@ -632,6 +634,7 @@ impl Default for Holsters {
             body_pose: None,
             near_other_target: [false; 2],
             pouch_priority: [false; 2],
+            pouch_rival: [None; 2],
             shoulder_priority: [false; 2],
             yaw: None,
             centers: None,
@@ -973,11 +976,23 @@ impl Holsters {
             // hand with an opposite gun uses the pouch there, never both slots.
             let at_pouch = self.pouch_priority[i]
                 && held[i].is_none()
-                && (hand.position - super::ammo_pouch::center_for(self.body_pose.unwrap()))
-                    .magnitude2()
-                    <= (super::ammo_pouch::radius() + super::body_inventory::hand_radius()).powi(2);
+                && super::ammo_pouch::reaches(self.body_pose.unwrap(), hand.position);
+            // Outer fanned badges float beside a chest mount: the nearer one
+            // wins, and the chest never refuses a clip the pouch would take.
+            let pouch_nearer = self.pouch_rival[i].is_some_and(|slots| {
+                let body = self.body_pose.unwrap();
+                let chest = centers
+                    .iter()
+                    .map(|center| (hand.position - center).magnitude2())
+                    .fold(f32::INFINITY, f32::min);
+                super::ammo_pouch::reaches(body, hand.position)
+                    && ((held[i].is_some() && !eligible[i])
+                        || super::ammo_pouch::nearest_slot_distance2(body, slots, hand.position)
+                            < chest)
+            });
             self.near[i] = (tracked
                 && !at_pouch
+                && !pouch_nearer
                 && !self.shoulder_priority[i]
                 && (held[i].is_none() || weapons[i] || eligible[i]))
                 .then(|| {

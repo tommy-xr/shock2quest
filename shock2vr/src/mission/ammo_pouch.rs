@@ -64,6 +64,12 @@ fn fan_choice(body: BodyPose, count: usize, current: usize, hand: Vector3<f32>) 
         .unwrap_or(current)
 }
 
+/// Whether a palm is within reach of the pouch, and so of its whole fan.
+pub(super) fn reaches(body: BodyPose, hand: Vector3<f32>) -> bool {
+    (hand - center_for(body)).magnitude2()
+        <= (radius() + super::body_inventory::hand_radius()).powi(2)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
     Withdraw {
@@ -89,6 +95,7 @@ pub(super) struct AmmoPouch {
     pub refused: [bool; 2],
     pub incompatible: [bool; 2],
     pub refusal_flash: f32,
+    /// Per hand: a shoulder or chest zone already owns it.
     pub shoulder_priority: [bool; 2],
     consumed: [bool; 2],
     pressed: [bool; 2],

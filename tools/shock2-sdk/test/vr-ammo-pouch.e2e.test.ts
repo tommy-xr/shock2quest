@@ -322,33 +322,50 @@ for (const hand of ["left", "right"] as const) {
   });
 }
 
-test("the grenade launcher's five types each have a badge that draws them", { skip: !enabled, timeout: 180_000 }, async () => {
-  await using game = await GameServer.launch({ mission: "debug_weapons", debugFlags: ["--vr"] });
-  await game.step({ frames: 5 });
+test("the grenade launcher's five badges each draw their type beside a stocked chest slot", { skip: !enabled, timeout: 180_000 }, async () => {
+  await using game = await GameServer.launch({ mission: "debug_interactions", debugFlags: ["--vr"] });
+  await game.step({ frames: 30 });
+  const feedback = async () => (await game.info()).player.hand_feedback!;
+  // The right chest slot is the outer badges' neighbour.
+  const hypo = (await game.entities.list()).entities.find(e => e.template_id === -57)!;
+  await aimVrHandAt(game, hypo.position, .2, 1);
+  await movePalmTo(game, "right", (await feedback()).chest_slots!.centers![0]);
+  await game.input.set("right_hand.squeeze", 0);
+  await game.step({ frames: 8 });
+  const docked = (await feedback()).chest_slots!.items;
+  assert.equal(docked[0], hypo.id);
+
   await game.player.setStats({ skills: { heavy_weapons: 6 } });
   const gun = await cycleToWeapon(game, e => e.template_id === -21, { settleFrames: 90 });
   await aimVrHandAt(game, gun.position, .45, 1, 0, { hand: "right" });
   await game.step({ frames: 8 });
   assert.equal((await game.info()).player.right_hand_entity_id, gun.id);
-  await game.input.set("right_hand.position", [.3, 1, -.5]);
+  await game.input.set("right_hand.position", [.6, 1, -.5]);
   await game.input.set("right_hand.rotation", [0, 0, 0, 1]);
   for (const grenade of [-36, -37, -38, -39, -40]) await game.player.spawnItem(grenade);
   await game.step({ frames: 5 });
-  const pouch = async () => (await game.info()).player.hand_feedback!.ammo_pouch!;
-  const drawn = new Set<number>();
-  for (let slot = 0; slot < 5; slot++) {
-    await movePalmTo(game, "left", (await pouch()).center!);
-    const { fan } = await pouch();
-    assert.equal(fan.length, 5);
-    await movePalmTo(game, "left", fan[slot].center);
-    await game.input.set("left_hand.squeeze", 1);
-    await game.step({ frames: 8 });
-    const clip = (await game.info()).player.wielded_entity_id;
-    assert.ok(clip != null, `slot ${slot} draws`);
-    drawn.add((await game.entities.detail(clip)).template_id!);
-    await game.input.set("left_hand.squeeze", 0);
-    await game.step({ frames: 5 });
-    assert.equal((await game.info()).player.wielded_entity_id, null, `slot ${slot} takes it back`);
+  // Hands reach for the badge, which floats 10 cm above its slot.
+  for (const lift of [0, .13]) {
+    const drawn = new Set<number>();
+    for (let slot = 0; slot < 5; slot++) {
+      await movePalmTo(game, "left", (await feedback()).ammo_pouch!.center!);
+      const { fan } = (await feedback()).ammo_pouch!;
+      assert.equal(fan.length, 5);
+      await movePalmTo(game, "left", add(fan[slot].center, [0, lift, 0]));
+      await game.input.set("left_hand.squeeze", 1);
+      await game.step({ frames: 8 });
+      const clip = (await game.info()).player.wielded_entity_id;
+      assert.ok(clip != null, `slot ${slot} draws`);
+      drawn.add((await game.entities.detail(clip)).template_id!);
+      await game.input.set("left_hand.squeeze", 0);
+      await game.step({ frames: 5 });
+      assert.equal((await game.info()).player.wielded_entity_id, null, `slot ${slot} takes it back`);
+    }
+    assert.deepEqual([...drawn].sort(), [-36, -37, -38, -39, -40], `lift ${lift}`);
+    assert.deepEqual((await feedback()).chest_slots!.items, docked, "the hypo stays put");
   }
-  assert.deepEqual([...drawn].sort(), [-36, -37, -38, -39, -40]);
+  await movePalmTo(game, "left", (await feedback()).chest_slots!.centers![0]);
+  await game.input.set("left_hand.squeeze", 1);
+  await game.step({ frames: 8 });
+  assert.equal((await game.info()).player.wielded_entity_id, hypo.id, "the chest slot still draws at its own centre");
 });

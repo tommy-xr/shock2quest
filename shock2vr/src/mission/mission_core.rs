@@ -6826,6 +6826,24 @@ impl MissionCore {
                 })
             })
         });
+        // Fanned ammo slots each hand could draw from; 0 while the fan is closed.
+        let fan_slots: [usize; 2] = std::array::from_fn(|i| {
+            if self.ammo_pouch.near[i] {
+                self.ammo_pouch.offers[i].len()
+            } else {
+                0
+            }
+        });
+        let holds_ammo = held.map(|item| {
+            item.is_some_and(|item| {
+                super::reload::is_ammo_clip(&self.world, item)
+                    || super::reload::is_portable_battery(&self.world, item)
+            })
+        });
+        self.chest_slots.pouch_rival = std::array::from_fn(|i| {
+            (body_gear && (holds_ammo[i] || (held[i].is_none() && pouch_weapons[i].is_some())))
+                .then_some(fan_slots[i])
+        });
         let mut chest_actions = self.chest_slots.update(
             &body_input,
             held,
@@ -6844,6 +6862,7 @@ impl MissionCore {
         );
         for i in 0..2 {
             if self.chest_slots.near[i].is_some() {
+                self.ammo_pouch.shoulder_priority[i] = true;
                 shoulder_releases[i] = false;
                 self.shoulder_backpack.near[i] = false;
                 self.shoulder_backpack.entered[i] = false;
@@ -6898,13 +6917,7 @@ impl MissionCore {
             .advance_downloads(tick.elapsed.as_secs_f32());
         self.personal_card.load_pose(asset_cache);
         self.personal_card.device_mode = device_opted_in;
-        self.personal_card.pouch_slots = std::array::from_fn(|i| {
-            if self.ammo_pouch.near[i] {
-                self.ammo_pouch.offers[i].len()
-            } else {
-                0
-            }
-        });
+        self.personal_card.pouch_slots = fan_slots;
         let returned_to_belt = self.personal_card.update(
             &body_input,
             self.holsters.body_pose,
@@ -6955,12 +6968,7 @@ impl MissionCore {
             held,
             pouch_available,
             pouch_weapons,
-            held.map(|item| {
-                item.is_some_and(|item| {
-                    super::reload::is_ammo_clip(&self.world, item)
-                        || super::reload::is_portable_battery(&self.world, item)
-                })
-            }),
+            holds_ammo,
             pouch_offers,
             body_gear && !self.use_mode,
         );
