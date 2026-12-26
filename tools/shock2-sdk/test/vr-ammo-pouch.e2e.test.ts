@@ -351,7 +351,8 @@ for (const hand of ["left", "right"] as const) {
       await game.input.set(`${hand}_hand.position`, add(now, quatRotate(quatConjugate((await player()).rotation), sub(anchor, item.position))));
       await game.step({ frames: 3 });
     }
-    const loaded = await gunAmmo();
+    const loaded = (await gunAmmo())!;
+    assert.ok(loaded > 0, "HE rounds are in the gun");
     assert.deepEqual(await carriedRounds(game), { ...rounds, "-32": rounds["-32"] - loaded, "-1358": rounds["-1358"] + 12 }, "HE went in; the 12 standard rounds came back");
     await game.input.set(`${hand}_hand.squeeze`, 0);
     await moveTo((await pouch()).center!);
@@ -393,10 +394,9 @@ test("the grenade launcher's five badges each draw their type beside a stocked c
   const { fan } = (await feedback()).ammo_pouch!;
   const types = await Promise.all(fan.map(slot => template(slot.reserve)));
   assert.deepEqual([...types].sort(), [-36, -37, -38, -39, -40]);
-  // Badge to badge without going back to the pouch, both ways round, then at
-  // the places beneath the badges.
+  // Badge to badge without going back to the pouch, both ways round.
   const stops = fan.map((slot, i) => [i, slot.badge] as const);
-  for (const [slot, target] of [...stops, ...[...stops].reverse(), ...fan.map((slot, i) => [i, slot.center] as const)]) {
+  for (const [slot, target] of [...stops, ...[...stops].reverse()]) {
     await palmTo(target);
     const clip = await squeeze(1);
     assert.ok(clip != null, `slot ${slot} draws`);
@@ -405,6 +405,29 @@ test("the grenade launcher's five badges each draw their type beside a stocked c
     assert.deepEqual(await carriedRounds(game), rounds, `slot ${slot} loses no rounds`);
     assert.deepEqual((await feedback()).chest_slots!.items, docked, "the hypo stays put");
   }
+  // Looking around while choosing leaves the badges where they are.
+  await palmTo(fan[2].badge);
+  const aimed = (await feedback()).ammo_pouch!.fan[2].badge;
+  await game.input.set("head.look", [40, 0]);
+  await game.step({ frames: 60 });
+  assert.ok(Math.hypot(...sub((await feedback()).ammo_pouch!.fan[2].badge, aimed)) < .02, "the fan holds still under a turning head");
+  await game.input.set("head.look", [0, 0]);
+  await game.step({ frames: 60 });
+  // Between the mount and the pouch with the fan open, the nearer one wins.
+  const { ammo_pouch, chest_slots } = await feedback();
+  const mount = chest_slots!.centers![0], toPouch = sub(ammo_pouch!.center!, mount);
+  const between = (t: number) => add(mount, toPouch.map(v => v * t) as Vec3);
+  await palmTo(ammo_pouch!.center!);
+  await palmTo(between(.4));
+  assert.equal(await squeeze(1), hypo.id, "nearer the mount, the hypo");
+  const { "-57": _hypo, ...ammo } = rounds;
+  assert.deepEqual(await carriedRounds(game), ammo, "and no ammo");
+  assert.equal(await squeeze(0), null);
+  await palmTo(between(.6));
+  const grenade = await squeeze(1);
+  assert.ok(grenade != null && types.includes(await template(grenade)), "nearer the pouch, a grenade");
+  assert.deepEqual((await feedback()).chest_slots!.items, docked, "and the hypo stays");
+  assert.equal(await squeeze(0), null);
   // Arriving from outside, the fan is closed: the mount is all there is.
   await game.input.set("left_hand.position", [-.6, 1, -.4]);
   await game.step({ frames: 5 });

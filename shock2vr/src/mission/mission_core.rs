@@ -6776,6 +6776,7 @@ impl MissionCore {
         });
         self.holsters.pouch_priority = pouch_weapons.map(|weapon| weapon.is_some());
         self.holsters.pouch_open = self.ammo_pouch.open;
+        self.holsters.on_ammo_fan = self.ammo_pouch.on_outer_badge();
         self.holsters.near_other_target =
             std::array::from_fn(|i| self.ammo_pouch.near[i] || self.chest_slots.near[i].is_some());
         self.holsters.load_poses(asset_cache);
@@ -6952,11 +6953,11 @@ impl MissionCore {
                 .flatten()
                 .map_or_else(Vec::new, |gun| {
                     // The rest only matter once a hand is there to choose.
-                    let shown = if self.ammo_pouch.near[i] {
-                        usize::MAX
-                    } else {
-                        1
-                    };
+                    let palm = [&body_input.left_hand, &body_input.right_hand][i].position;
+                    let choosing = self.holsters.body_pose.is_some_and(|body| {
+                        super::ammo_pouch::reaches(body, self.ammo_pouch.open[i], palm)
+                    });
+                    let shown = if choosing { usize::MAX } else { 1 };
                     super::reload::pouch_offers(&self.world, gun)
                         .take(shown)
                         .collect()
@@ -19320,7 +19321,7 @@ impl MissionCore {
                         scene.extend(indicator);
                     }
                 }
-                if let Some(center) = self.ammo_pouch.world_center(player.pos, player.rotation) {
+                if let Some(center) = self.ammo_pouch.resting_badge(player.pos, player.rotation) {
                     let refused = self.ammo_pouch.refusal_flash > 0.0;
                     // One badge at rest; one per stocked type while a free hand
                     // is there to choose.
@@ -19354,7 +19355,7 @@ impl MissionCore {
                         let plate = super::body_gear_feedback::badge_frame(
                             center,
                             root_rotation,
-                            super::ammo_pouch::BADGE_OFFSET,
+                            vec3(0.0, 0.0, 0.0),
                         );
                         let mut objects = super::body_gear_feedback::item_badge(
                             icon.as_deref(),

@@ -485,6 +485,16 @@ mod tests {
         (PersonalCard::default(), input, body)
     }
     #[test]
+    fn a_closed_pouch_leaves_the_card_to_the_palm_nearer_it() {
+        let (mut card, mut input, body) = fixture();
+        input.left_hand.position =
+            body.head + vec3(-0.06, -0.49, -0.004) / crate::world_scale::meters_per_world_unit();
+        card.update(&input, Some(body), [true; 2], true);
+        input.left_hand.squeeze_value = 1.0;
+        card.update(&input, Some(body), [true; 2], true);
+        assert_eq!(card.hand, Some(0));
+    }
+    #[test]
     fn landscape_card_follows_body_heading_without_claiming_pouch_center() {
         use cgmath::Transform;
         let (mut card, mut input, mut body) = fixture();

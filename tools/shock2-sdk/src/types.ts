@@ -826,8 +826,7 @@ export interface PlayerSnapshot {
        * with a choice to make; empty otherwise. */
       fan: {
         reserve: number;
-        /** The place itself, and the badge drawn above it. */
-        center: Vec3;
+        /** World centre of the drawn badge. */
         badge: Vec3;
         chosen: boolean;
       }[];

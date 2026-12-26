@@ -613,6 +613,8 @@ pub(super) struct Holsters {
     pub pouch_priority: [bool; 2],
     /// Per hand: places in its open ammo fan; 0 while closed.
     pub pouch_open: [usize; 2],
+    /// Per hand: choosing a fanned ammo badge away from the pouch itself.
+    pub on_ammo_fan: [bool; 2],
     pub shoulder_priority: [bool; 2],
     yaw: Option<f32>,
     pub centers: Option<[Vector3<f32>; 2]>,
@@ -636,6 +638,7 @@ impl Default for Holsters {
             near_other_target: [false; 2],
             pouch_priority: [false; 2],
             pouch_open: [0; 2],
+            on_ammo_fan: [false; 2],
             shoulder_priority: [false; 2],
             yaw: None,
             centers: None,
@@ -925,10 +928,12 @@ impl Holsters {
         } else {
             // Pin the heading while a hand squeezes at a slot and on its release
             // frame (which stores), so the slot cannot swing away mid-grab; a hand
-            // merely hanging there must not stop it.
+            // merely hanging there must not stop it. Fanned ammo badges stay
+            // put while a hand picks one, so looking at them cannot move them.
             let grabbing = (0..2).any(|i| {
-                (self.near[i].is_some() || self.near_other_target[i])
-                    && (hands[i].squeeze_value >= 0.5 || self.pressed[i])
+                self.on_ammo_fan[i]
+                    || (self.near[i].is_some() || self.near_other_target[i])
+                        && (hands[i].squeeze_value >= 0.5 || self.pressed[i])
             });
             followed_yaw(self.yaw, direction.x.atan2(-direction.z), grabbing, dt)
         };
