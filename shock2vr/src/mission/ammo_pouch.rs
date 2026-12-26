@@ -28,7 +28,7 @@ const FAN_MIDDLE: f32 = 7.0;
 const FAN_STEP: f32 = 30.0;
 /// A neighbour must be this much closer (m) to take the highlight.
 const FAN_HYSTERESIS: f32 = 0.015;
-/// How far past the pouch's own reach a palm may stray from a fanned badge (m).
+/// How close a palm must be to a fanned badge outside the pouch's own reach (m).
 /// Small, so the space ahead stays free for a supporting hand.
 const FAN_REACH: f32 = 0.08;
 
@@ -52,9 +52,10 @@ fn badge_center(body: BodyPose, slot: usize, count: usize) -> Vector3<f32> {
     resting + ahead(FAN_MIDDLE + FAN_STEP * from_middle, FAN_RADIUS)
 }
 
-/// Distance to the nearest badge an open fan of `count` adds around the pouch.
-fn outer_distance(body: BodyPose, count: usize, hand: Vector3<f32>) -> f32 {
-    (1..count)
+/// Distance to the nearest badge of an open fan; a single type opens none.
+fn fan_distance(body: BodyPose, count: usize, hand: Vector3<f32>) -> f32 {
+    (0..count)
+        .filter(|_| count > 1)
         .map(|slot| (hand - badge_center(body, slot, count)).magnitude())
         .fold(f32::INFINITY, f32::min)
 }
@@ -62,7 +63,7 @@ fn outer_distance(body: BodyPose, count: usize, hand: Vector3<f32>) -> f32 {
 /// Whether a palm is within reach of the pouch or of its open fan.
 pub(super) fn reaches(body: BodyPose, count: usize, hand: Vector3<f32>) -> bool {
     (hand - center_for(body)).magnitude() <= radius() + super::body_inventory::hand_radius()
-        || outer_distance(body, count, hand) <= world_units(FAN_REACH)
+        || fan_distance(body, count, hand) <= world_units(FAN_REACH)
 }
 
 /// Distance to the pouch or the nearest badge of its open fan, for a neighbour
@@ -70,7 +71,7 @@ pub(super) fn reaches(body: BodyPose, count: usize, hand: Vector3<f32>) -> bool 
 pub(super) fn nearest_distance(body: BodyPose, count: usize, hand: Vector3<f32>) -> f32 {
     (hand - center_for(body))
         .magnitude()
-        .min(outer_distance(body, count, hand))
+        .min(fan_distance(body, count, hand))
 }
 
 /// The fan slot a hand means, keeping `current` until another is clearly

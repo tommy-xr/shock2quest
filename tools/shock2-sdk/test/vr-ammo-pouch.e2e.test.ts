@@ -335,6 +335,24 @@ for (const hand of ["left", "right"] as const) {
     await moveTo((await pouch()).center!);
     assert.equal((await pouch()).offers[i]?.reserve, std, "back at the pouch, a quick reload draws the gun's type");
 
+    // Arriving and squeezing in one frame already draws the type under the hand.
+    const { center, fan: [, heBadge] } = await pouch();
+    await moveTo(add(center!, sub(heBadge.badge, center!).map(v => v * .8) as Vec3));
+    const arrival = (await game.input.state())[`${hand}_hand`].position;
+    await game.input.set(`${hand}_hand.position`, [hand === "left" ? -.6 : .6, 1, -.4]);
+    await game.step({ frames: 5 });
+    assert.equal((await pouch()).near[i], false);
+    await game.input.set(`${hand}_hand.position`, arrival);
+    await game.input.set(`${hand}_hand.squeeze`, 1);
+    await game.step({ frames: 8 });
+    const quick = await held();
+    assert.ok(quick != null);
+    assert.equal((await game.entities.detail(quick)).template_id, -32, "no frame spent on the default type");
+    await game.input.set(`${hand}_hand.squeeze`, 0);
+    await game.step({ frames: 5 });
+    assert.deepEqual(await carriedRounds(game), rounds);
+    await moveTo(center!);
+
     // The whole point of #2377: pick HE off the fan and load it.
     const player = async () => (await game.info()).player;
     const gunAmmo = async () => ammoOf(await game.entities.detail(gun.id));
@@ -413,21 +431,27 @@ test("the grenade launcher's five badges each draw their type beside a stocked c
   assert.ok(Math.hypot(...sub((await feedback()).ammo_pouch!.fan[2].badge, aimed)) < .02, "the fan holds still under a turning head");
   await game.input.set("head.look", [0, 0]);
   await game.step({ frames: 60 });
-  // Between the mount and the pouch with the fan open, the nearer one wins.
+  // Between the mount and the pouch's badge with the fan open, the nearer wins,
+  // and brushing the mount does not close the fan.
   const { ammo_pouch, chest_slots } = await feedback();
-  const mount = chest_slots!.centers![0], toPouch = sub(ammo_pouch!.center!, mount);
-  const between = (t: number) => add(mount, toPouch.map(v => v * t) as Vec3);
+  const mount = chest_slots!.centers![0], toBadge = sub(fan[0].badge, mount);
+  const between = (t: number) => add(mount, toBadge.map(v => v * t) as Vec3);
   await palmTo(ammo_pouch!.center!);
-  await palmTo(between(.4));
+  await palmTo(between(.45));
   assert.equal(await squeeze(1), hypo.id, "nearer the mount, the hypo");
   const { "-57": _hypo, ...ammo } = rounds;
   assert.deepEqual(await carriedRounds(game), ammo, "and no ammo");
   assert.equal(await squeeze(0), null);
-  await palmTo(between(.6));
-  const grenade = await squeeze(1);
-  assert.ok(grenade != null && types.includes(await template(grenade)), "nearer the pouch, a grenade");
-  assert.deepEqual((await feedback()).chest_slots!.items, docked, "and the hypo stays");
-  assert.equal(await squeeze(0), null);
+  for (const [slot, target] of [[4, fan[4].badge], [0, between(.6)]] as const) {
+    await palmTo(between(.45));
+    assert.equal((await feedback()).ammo_pouch!.near[0], false, "the mount has the hand");
+    await palmTo(target);
+    const grenade = await squeeze(1);
+    assert.ok(grenade != null);
+    assert.equal(await template(grenade), types[slot], "straight from the mount to a badge");
+    assert.deepEqual((await feedback()).chest_slots!.items, docked, "and the hypo stays");
+    assert.equal(await squeeze(0), null);
+  }
   // Arriving from outside, the fan is closed: the mount is all there is.
   await game.input.set("left_hand.position", [-.6, 1, -.4]);
   await game.step({ frames: 5 });

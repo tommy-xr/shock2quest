@@ -19302,11 +19302,7 @@ impl MissionCore {
                                     icons.get(entity).ok().map(|icon| format!("{}.pcx", icon.0))
                                 })
                         });
-                        let plate = super::body_gear_feedback::badge_frame(
-                            center,
-                            root_rotation,
-                            vec3(0.0, 0.0, 0.0),
-                        );
+                        let plate = super::body_gear_feedback::badge_frame(center, root_rotation);
                         let mut indicator = super::body_gear_feedback::item_badge(
                             icon.as_deref(),
                             contents[slot].map(|_| counts[slot]),
@@ -19352,11 +19348,7 @@ impl MissionCore {
                             super::body_gear_feedback::badge_color(targeted, incompatible, refused);
                         // Fixed to the same body heading as the chest badges; face
                         // mostly upward rather than tracking the camera's gaze.
-                        let plate = super::body_gear_feedback::badge_frame(
-                            center,
-                            root_rotation,
-                            vec3(0.0, 0.0, 0.0),
-                        );
+                        let plate = super::body_gear_feedback::badge_frame(center, root_rotation);
                         let mut objects = super::body_gear_feedback::item_badge(
                             icon.as_deref(),
                             count,
