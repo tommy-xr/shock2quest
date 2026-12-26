@@ -51,9 +51,16 @@ pub fn emit_build_label() {
     if let Some(index) = git(&["rev-parse", "--git-path", "index"]) {
         println!("cargo:rerun-if-changed={index}");
     }
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
-        .map(|status| (!status.is_empty()).to_string())
-        .unwrap_or_else(|| "unknown".to_owned());
+    // Without the flag, status may rewrite the index watched above and cause
+    // another rebuild.
+    let dirty = git(&[
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+    ])
+    .map(|status| (!status.is_empty()).to_string())
+    .unwrap_or_else(|| "unknown".to_owned());
     let commit = env::var("SHOCK2QUEST_GIT_SHA")
         .ok()
         .filter(|value| !value.is_empty())
