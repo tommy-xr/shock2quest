@@ -119,3 +119,6 @@ lazy_static = "1.4.0"
 serde_json = "1.0"
 tokio = { version = "1.22.0", features = ["full"] }
 tracing = "0.1.37"
+
+[lints]
+workspace = true
