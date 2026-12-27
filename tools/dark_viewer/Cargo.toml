@@ -32,3 +32,6 @@ clap = { version = "4.5.4", features = ["derive"] }
 [features]
 default = ["ffmpeg"]
 ffmpeg = ["engine_ffmpeg", "shock2vr/ffmpeg"]
+
+[lints]
+workspace = true

@@ -10,3 +10,6 @@ path = "src/lib.rs"
 [dependencies]
 engine = { path = "../engine" }
 ffmpeg-next = { version = "9.1" }
+
+[lints]
+workspace = true
