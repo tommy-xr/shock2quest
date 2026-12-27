@@ -17,6 +17,8 @@ class BuildVersionTests(unittest.TestCase):
             (crate / "src").mkdir(parents=True)
             (root / "build-support").mkdir()
             shutil.copyfile(SOURCE, root / "build-support/version.rs")
+            # Outside the repo, Cargo would otherwise be the machine's default version.
+            shutil.copyfile(SOURCE.parents[1] / "rust-toolchain.toml", root / "rust-toolchain.toml")
             (crate / "Cargo.toml").write_text(
                 '[package]\nname="stamp-test"\nversion="0.1.0"\nedition="2021"\n'
             )
@@ -67,6 +69,13 @@ class BuildVersionTests(unittest.TestCase):
             self.assertEqual(build(), ["dev", commit, "false"])
             self.assertEqual(output.stat().st_mtime_ns, modified,
                              "unchanged builds must keep the cached build stamp")
+            # A stale timestamp makes a plain `git status` rewrite the watched index.
+            os.utime(root / "asset.txt")
+            self.assertEqual(build(), ["dev", commit, "false"])
+            modified = output.stat().st_mtime_ns
+            self.assertEqual(build(), ["dev", commit, "false"])
+            self.assertEqual(output.stat().st_mtime_ns, modified,
+                             "stamping must not trigger the next stamp")
             (root / "asset.txt").write_text("edited")
             self.assertEqual(build(), ["dev", commit, "true"])
             run("git", "add", "asset.txt")

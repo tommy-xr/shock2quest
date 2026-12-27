@@ -29,21 +29,56 @@ pub struct CollectedLog {
     pub read: bool,
 }
 
-/// A PDA list tab. Retail's PDA also has Notes and Help tabs.
+/// A PDA list tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PdaKind {
     Email,
     #[default]
     Log,
+    /// Per-deck objectives (quest bits `Note_<deck>_<n>`); a read-only checklist.
+    Note,
+    /// Help topics unlocked at info terminals; global, not per deck.
+    Help,
+}
+
+/// Objective slots per deck: `Note_<deck>_1` ..= `Note_<deck>_32`.
+const NOTES_PER_DECK: u32 = 32;
+
+/// A note bit's checklist state: 1 an open objective, 2 a completed one; any
+/// other value keeps it off the list.
+fn note_checked(value: QuestBitValue) -> Option<bool> {
+    if value == QuestBitValue::INCOMPLETE {
+        Some(false)
+    } else if value == QuestBitValue::COMPLETE {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 /// One PDA entry: an email or audio log, keyed like the string tables
-/// (`level<deck>.str` `EmailName<index>` / `LogName<index>`).
+/// (`level<deck>.str` `EmailName<index>` / `LogName<index>`), or a help topic
+/// (`index` = its `P$HelpText` bit; `deck` is just the deck the list returns to).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PdaEntry {
     pub kind: PdaKind,
     pub deck: u32,
     pub index: u32,
+}
+
+impl PdaEntry {
+    /// The entry's string table, key prefix and number: its strings are
+    /// `<prefix><field><number>`, e.g. `level02.str` `LogName20`, or
+    /// `infocomp.str` `HelpText1` for topic 0. Notes have no reader strings.
+    pub fn strings(&self) -> Option<(String, &'static str, u32)> {
+        let level = || format!("level{:02}.str", self.deck);
+        match self.kind {
+            PdaKind::Email => Some((level(), "email", self.index)),
+            PdaKind::Log => Some((level(), "log", self.index)),
+            PdaKind::Help => Some(("infocomp.str".into(), "help", self.index + 1)),
+            PdaKind::Note => None,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, Unique, Clone, Debug)]
@@ -72,6 +107,11 @@ pub struct QuestInfo {
     /// `LOGTIMES` sort). `#[serde(default)]` keeps pre-collection saves loadable.
     #[serde(default)]
     collected_logs: Vec<CollectedLog>,
+    /// Help topics unlocked at info terminals, in unlock order. Topic `i` is
+    /// `P$HelpText` bit `i`: `infocomp.str` `HelpName{i+1}` / `HelpText{i+1}`.
+    /// `#[serde(default)]` keeps older saves loadable.
+    #[serde(default)]
+    help_topics: Vec<u32>,
     /// Automap locations the player has explored, per mission (lowercase level
     /// file name -> ordered location set). The original's mission-scoped
     /// `EXPLORED[64]` file-var; keyed per mission here so deck re-entry keeps
@@ -110,6 +150,7 @@ impl QuestInfo {
             key_cards: Vec::new(),
             player_stats: PlayerStats::new(),
             collected_logs: Vec::new(),
+            help_topics: Vec::new(),
             explored_maps: HashMap::new(),
             research: ResearchState::default(),
             horde_battle: Default::default(),
@@ -205,6 +246,23 @@ impl QuestInfo {
             .any(|c| c.deck == deck && c.log == log)
     }
 
+    /// Unlocked help topics, oldest first.
+    pub fn help_topics(&self) -> &[u32] {
+        &self.help_topics
+    }
+
+    /// Unlock every topic set in an info terminal's `P$HelpText` mask, keeping
+    /// first-unlock order. Returns the topic the terminal shows - its lowest
+    /// set bit, whether or not it was already unlocked - or `None` for `0`.
+    pub fn unlock_help(&mut self, bits: u32) -> Option<u32> {
+        for topic in (0..u32::BITS).filter(|topic| bits & (1 << topic) != 0) {
+            if !self.help_topics.contains(&topic) {
+                self.help_topics.push(topic);
+            }
+        }
+        (bits != 0).then(|| bits.trailing_zeros())
+    }
+
     /// The player's collected audio logs, in pickup order.
     pub fn collected_logs(&self) -> &[CollectedLog] {
         &self.collected_logs
@@ -263,7 +321,8 @@ impl QuestInfo {
     }
 
     /// One deck's PDA list, oldest first like retail. Logs keep pickup order;
-    /// emails keep no receipt time, so they list in index (story) order.
+    /// emails keep no receipt time, so they list in index (story) order. Help
+    /// topics are the same on every deck, in unlock order.
     pub fn pda_entries(&self, kind: PdaKind, deck: u32) -> Vec<u32> {
         match kind {
             PdaKind::Log => self
@@ -281,21 +340,50 @@ impl QuestInfo {
                 emails.sort_unstable();
                 emails
             }
+            // Index order; the list orders notes by `NoteOrder` from notes.str.
+            PdaKind::Note => self.pda_notes(deck).into_iter().map(|(n, _)| n).collect(),
+            PdaKind::Help => self.help_topics.clone(),
         }
     }
 
-    /// Decks with any email or log, ascending: the PDA's deck arrows cycle these.
+    /// One deck's visible notes as `(index, checked)`, in index order.
+    pub fn pda_notes(&self, deck: u32) -> Vec<(u32, bool)> {
+        (1..=NOTES_PER_DECK)
+            .filter_map(|n| {
+                note_checked(self.read_quest_bit_value(&format!("note_{deck}_{n}")))
+                    .map(|checked| (n, checked))
+            })
+            .collect()
+    }
+
+    /// Decks with a visible note, parsed back from the `note_<deck>_<n>` bits.
+    fn note_decks(&self) -> impl Iterator<Item = u32> + '_ {
+        self.quest_bit_values.iter().filter_map(|(name, value)| {
+            note_checked(*value)?;
+            let (deck, n) = name.strip_prefix("note_")?.split_once('_')?;
+            let (deck, n): (u32, u32) = (deck.parse().ok()?, n.parse().ok()?);
+            // Only the exact names `pda_notes` reads: `note_05_3` is not deck 5.
+            ((1..=NOTES_PER_DECK).contains(&n) && *name == format!("note_{deck}_{n}"))
+                .then_some(deck)
+        })
+    }
+
+    /// Decks with any email, log or note, ascending: the PDA's deck arrows
+    /// cycle these. Retail skipped note-only decks; listing them keeps every
+    /// objective reachable.
     pub fn pda_decks(&self) -> Vec<u32> {
         let decks: BTreeSet<u32> = self
             .collected_logs
             .iter()
             .map(|entry| entry.deck)
             .chain(self.collected_emails().map(|(deck, _)| deck))
+            .chain(self.note_decks())
             .collect();
         decks.into_iter().collect()
     }
 
-    /// Where the PDA opens: the newest log's deck, else the latest email deck.
+    /// Where the PDA opens: the newest log's deck, else the latest email deck,
+    /// else the latest deck with notes.
     pub fn pda_default_view(&self) -> Option<(PdaKind, u32)> {
         self.collected_logs
             .last()
@@ -306,6 +394,7 @@ impl QuestInfo {
                     .max()
                     .map(|deck| (PdaKind::Email, deck))
             })
+            .or_else(|| self.note_decks().max().map(|deck| (PdaKind::Note, deck)))
     }
 
     /// The player's persistent character sheet.
@@ -503,6 +592,55 @@ mod log_tests {
         emails_only.mark_email_as_played(&crate::util::get_email_sound_file(1, 2));
         assert_eq!(emails_only.pda_default_view(), Some((PdaKind::Email, 1)));
         assert_eq!(QuestInfo::new().pda_default_view(), None);
+    }
+
+    /// `Note_<deck>_<n>` = 1 lists an open objective, 2 a checked one; unset,
+    /// 0, other values and slots past 32 stay hidden. A deck with only notes
+    /// still gets a deck-arrow stop.
+    #[test]
+    fn note_bits_list_open_and_checked_objectives_per_deck() {
+        let mut quest_info = QuestInfo::new();
+        quest_info.set_quest_bit_value("Note_5_3", QuestBitValue::COMPLETE);
+        quest_info.set_quest_bit_value("note_5_1", QuestBitValue::INCOMPLETE);
+        quest_info.set_quest_bit_value("Note_5_2", QuestBitValue::UNKNOWN);
+        quest_info.set_quest_bit_value("Note_5_33", QuestBitValue::INCOMPLETE);
+        quest_info.set_quest_bit_value("Note_6_1", QuestBitValue::UNKNOWN);
+        quest_info.set_quest_bit_value("Note_7_1", QuestBitValue::all());
+        quest_info.set_quest_bit_value("Note_08_1", QuestBitValue::INCOMPLETE);
+
+        assert_eq!(quest_info.pda_notes(5), vec![(1, false), (3, true)]);
+        assert_eq!(quest_info.pda_notes(6), vec![]);
+        assert_eq!(quest_info.pda_decks(), vec![5]);
+        assert_eq!(quest_info.pda_default_view(), Some((PdaKind::Note, 5)));
+
+        quest_info.collect_log(2, 1);
+        assert_eq!(quest_info.pda_decks(), vec![2, 5]);
+        assert_eq!(quest_info.pda_default_view(), Some((PdaKind::Log, 2)));
+    }
+
+    #[test]
+    fn help_unlocks_keep_first_unlock_order_and_show_the_lowest_bit() {
+        let mut quests = QuestInfo::new();
+        assert_eq!(quests.unlock_help(1 << 7), Some(7));
+        assert_eq!(quests.unlock_help((1 << 2) | (1 << 9)), Some(2));
+        // Re-frobbing a terminal shows its topic again without reordering.
+        assert_eq!(quests.unlock_help(1 << 7), Some(7));
+        assert_eq!(quests.help_topics(), &[7, 2, 9]);
+    }
+
+    #[test]
+    fn an_empty_help_mask_unlocks_nothing() {
+        let mut quests = QuestInfo::new();
+        assert_eq!(quests.unlock_help(0), None);
+        assert!(quests.help_topics().is_empty());
+    }
+
+    #[test]
+    fn saves_without_help_topics_still_load() {
+        let mut json = serde_json::to_value(QuestInfo::new()).unwrap();
+        json.as_object_mut().unwrap().remove("help_topics");
+        let restored: QuestInfo = serde_json::from_value(json).expect("older save shape loads");
+        assert!(restored.help_topics().is_empty());
     }
 
     /// Saves written before read tracking restore their logs as unread.
