@@ -21,3 +21,6 @@ shock2vr = { path = "../../shock2vr" }
 [target.'cfg(windows)'.dependencies]
 shock2vr = { path = "../../shock2vr", default-features = false }
 
+
+[lints]
+workspace = true
