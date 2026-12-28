@@ -30,9 +30,6 @@ unset LDFLAGS
 # Set environment variables for bindgen to find our headers
 export BINDGEN_EXTRA_CLANG_ARGS="-I${FFMPEG_ROOT}/include --sysroot=${SYSROOT} --target=aarch64-linux-android"
 
-# Set the specific environment variable that ffmpeg-sys-next looks for
-export FFMPEG_INCLUDE_DIR="${FFMPEG_ROOT}/include"
-
 # Also set CLANG_PATH to ensure bindgen uses the right compiler
 export LIBCLANG_PATH="/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib"
 

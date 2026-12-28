@@ -64,7 +64,7 @@ class BuildVersionTests(unittest.TestCase):
             run("cargo", "clean", "-q", cwd=crate)
             commit = run("git", "rev-parse", "HEAD")
             self.assertEqual(build(), ["dev", commit, "false"])
-            output, = (crate / "target/debug/build").glob("stamp-test-*/output")
+            output, = (crate / "target/debug/build").rglob("root-output")
             modified = output.stat().st_mtime_ns
             self.assertEqual(build(), ["dev", commit, "false"])
             self.assertEqual(output.stat().st_mtime_ns, modified,
