@@ -42,7 +42,8 @@ several types, reach to the pouch and it fans out one badge per type, with the
 gun's current type at the pouch itself: grip the badge you want and load it to
 switch the gun. A full gun still offers a spare clip;
 tap the clip hand's upper button (**B** on the right, **Y** on the left) to
-cycle through compatible ammo carried in your backpack. Inserting another ammo
+cycle through compatible ammo carried in your backpack; a refusal sound and
+message mean you carry no other type for it. Inserting another ammo
 type returns the loaded rounds to your backpack. In the amp's power selector, use that hand's
 stick up/down for tiers and left/right for purchased powers; confirm with its
 upper button or trigger. Each amp remembers its current and alternate powers.

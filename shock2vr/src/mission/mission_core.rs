@@ -17435,8 +17435,14 @@ impl MissionCore {
         let candidate = candidate.or_else(|| {
             super::reload::next_carried_clip_without_gun(&self.world, held, &self.entity_info)
         });
+        // Say why nothing happened: silence reads as a dead button.
         let Some(next) = candidate else {
-            return vec![];
+            return vec![
+                self.refuse_clip_handling(held),
+                Effect::ShowMessage {
+                    text: "No other compatible ammo in your backpack".to_owned(),
+                },
+            ];
         };
         // Removing the incoming clip frees its slot even in a full backpack.
         // Candidates come only from this inventory, so these are the complete
