@@ -1192,21 +1192,24 @@ test(
     ]);
     const path = join(data.root, "vr-grip-overrides.json");
     // A shotgun grip saved aiming 20 degrees right of the controller (as a
-    // capture from a mimed wrist did): the shipped grip turned about the hand.
+    // capture from a mimed wrist did): the shipped grip turned about the hand,
+    // with its own glove turn folded into the gun's.
     const shipped = JSON.parse(
       readFileSync(join(findRepoRoot(process.cwd())!, "assets/vr-weapon-grips.json"), "utf8"),
     ) as { solver_revision: number; entries: { model: string; hand: string; grip: ResolvedGrip }[] };
     const entry = shipped.entries.find((e) => e.model === "sg_h" && e.hand === "right")!;
     assert.ok(aimOff(entry.grip) < 0.1, "the shipped grip fires down the controller");
-    const turned = quatMultiply(yaw(-20), quat(entry.grip.rotation));
-    const offset = quatRotate(yaw(-20), xyz(entry.grip.offset));
+    const { hand_rotation, ...unturned } = entry.grip;
+    const skew = hand_rotation ? quatMultiply(yaw(-20), quat(hand_rotation)) : yaw(-20);
+    const turned = quatMultiply(skew, quat(entry.grip.rotation));
+    const offset = quatRotate(skew, xyz(entry.grip.offset));
     writeFileSync(path, JSON.stringify({
       version: 1,
       solver_revision: shipped.solver_revision,
       entries: [{
         ...entry,
         grip: {
-          ...entry.grip,
+          ...unturned,
           rotation: { v: { x: turned[0], y: turned[1], z: turned[2] }, s: turned[3] },
           offset: { x: offset[0], y: offset[1], z: offset[2] },
         },
@@ -1606,7 +1609,9 @@ test(
 
 
 /** An overrides file holding the shipped right `model` grip, curls loosened by `by`. */
-function looseOverrides(root: string, library: string, model: string, by: number): void {
+function looseOverrides(
+  root: string, library: string, model: string, by: number, placed: Partial<ResolvedGrip> = {},
+): void {
   const shipped = JSON.parse(
     readFileSync(join(findRepoRoot(process.cwd())!, "assets", library), "utf8"),
   ) as { solver_revision: number; entries: { model: string; hand: string; grip: ResolvedGrip }[] };
@@ -1615,7 +1620,7 @@ function looseOverrides(root: string, library: string, model: string, by: number
   writeFileSync(join(root, "vr-grip-overrides.json"), JSON.stringify({
     version: 1,
     solver_revision: shipped.solver_revision,
-    entries: [{ ...entry, grip: { ...entry.grip, curls } }],
+    entries: [{ ...entry, grip: { ...entry.grip, curls, ...placed } }],
   }));
 }
 
@@ -1708,7 +1713,14 @@ test(
     using data = isolatedDataRoot([
       "vr-grip-overrides.json", "saves", "recordings", "settings.json", "user-settings.json",
     ]);
-    looseOverrides(data.root, "vr-weapon-grips.json", "sg_h", 0.3);
+    // Placed so far into the stock that the index's knuckle is inside it.
+    looseOverrides(data.root, "vr-weapon-grips.json", "sg_h", 0.3, {
+      offset: { x: -0.0214, y: -0.0127, z: -0.4455 },
+      rotation: { v: { x: 0, y: -Math.SQRT1_2, z: 0 }, s: Math.SQRT1_2 },
+      hand_rotation: { v: { x: 0, y: 0, z: 0 }, s: 1 },
+      curls: [0.15, 0.05, 0.35, 0.4, 0.45],
+      trigger_curls: undefined,
+    } as Partial<ResolvedGrip>);
     await using game = await GameServer.launch({ mission: "debug_interactions", debugFlags: ["--vr"] });
     const rightGrip = async () => (await game.info()).player.hand_grips.find((g) => g.hand === "right")!;
     await holdShotgun(game);

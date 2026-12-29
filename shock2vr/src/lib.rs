@@ -133,7 +133,7 @@ pub mod weapon_recoil;
 pub mod weapon_repair;
 mod weapon_requirements;
 pub mod weapon_upgrades;
-pub use hand_glove::{GloveRenderer, HandLight};
+pub use hand_glove::{GloveRenderer, HandLight, PHALANX_JOINTS, posed_skin};
 /// Re-exported (the module itself stays private) so the `melee_grip` example
 /// can re-measure the melee `_h` contact offsets off the shipped rigs with the
 /// same maths the wield uses.

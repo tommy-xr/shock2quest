@@ -577,7 +577,8 @@ mod tests {
         // A sliding grip holds the palm on its region in play, so a captured
         // palm off it lands on the region's nearest point.
         let fusion = shipped["fsn_h"].with_pose(&pose);
-        assert_eq!(fusion.palm_anchor, [-0.55, -0.38, 0.0]);
+        let region = shipped["fsn_h"].region.as_ref().unwrap();
+        assert_eq!(fusion.palm_anchor, region.start);
         assert_eq!(fusion.region, shipped["fsn_h"].region);
     }
 

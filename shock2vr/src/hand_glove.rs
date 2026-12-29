@@ -484,11 +484,11 @@ pub fn load_glove_texture(
 /// Each finger's phalanges Tighten tests, thumb first, by the joint at each
 /// one's base (its tip is the next joint): the thumb's from its metacarpal,
 /// which presses a grip as much as its pad does (`vr_grip::FingerChain`).
-const PHALANX_JOINTS: [std::ops::Range<usize>; 5] = [2..5, 7..10, 12..15, 17..20, 22..25];
+pub const PHALANX_JOINTS: [std::ops::Range<usize>; 5] = [2..5, 7..10, 12..15, 17..20, 22..25];
 
 /// The glove's skin vertices posed with `pose`, in calibrated hand space at
 /// authored size, each with the joint it is weighted most to.
-fn posed_skin(
+pub fn posed_skin(
     model: &mut GlbModel,
     retarget: &HandPoseRetarget,
     vertices: &[engine::scene::VertexPositionTextureSkinnedNormal],

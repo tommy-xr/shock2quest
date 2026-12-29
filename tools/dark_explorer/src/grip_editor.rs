@@ -1739,15 +1739,28 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// The readout is the game's aim error (`weapon_muzzle`), so the shipped
-    /// shotgun grip reads straight and a turned one reads its turn; the
-    /// preview's lines run from the glove's origin and from the muzzle.
-    #[test]
-    fn the_aim_readout_is_the_games_aim_for_the_shipped_shotgun_grip() {
-        use cgmath::{EuclideanSpace, Rotation, Rotation3, point3, vec3};
+    /// The shipped right-hand shotgun grip as a glove square to the
+    /// controller would hold it: aiming the same, with no turn of its own.
+    fn unturned_shotgun_grip() -> ResolvedGrip {
+        use cgmath::{One, Rotation};
         let library: GripLibrary =
             serde_json::from_str(include_str!("../../../assets/vr-weapon-grips.json")).unwrap();
         let grip = library.lookup("sg_h", "right").unwrap().clone();
+        ResolvedGrip {
+            offset: grip.hand_rotation.rotate_vector(grip.offset),
+            rotation: grip.hand_rotation * grip.rotation,
+            hand_rotation: Quaternion::one(),
+            ..grip
+        }
+    }
+
+    /// The readout is the game's aim error (`weapon_muzzle`), so an unturned
+    /// shotgun grip reads straight and a turned one reads its turn; the
+    /// preview's lines run from the glove's origin and from the muzzle.
+    #[test]
+    fn the_aim_readout_is_the_games_aim_for_an_unturned_shotgun_grip() {
+        use cgmath::{EuclideanSpace, Rotation, Rotation3, point3, vec3};
+        let grip = unturned_shotgun_grip();
         // The right-hand shotgun fires down its model's -X.
         let muzzle = MuzzleFallback {
             point: point3(-1.2, 0.1, 0.0),
@@ -1785,9 +1798,7 @@ pub(crate) mod tests {
     #[test]
     fn align_aim_turns_the_glove_so_the_readout_reads_straight() {
         use cgmath::{Rotation3, point3, vec3};
-        let library: GripLibrary =
-            serde_json::from_str(include_str!("../../../assets/vr-weapon-grips.json")).unwrap();
-        let shipped = library.lookup("sg_h", "right").unwrap();
+        let shipped = unturned_shotgun_grip();
         let muzzle = MuzzleFallback {
             point: point3(-1.2, 0.1, 0.0),
             axis: vec3(-1.0, 0.0, 0.0),
