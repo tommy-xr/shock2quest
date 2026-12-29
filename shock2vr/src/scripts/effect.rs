@@ -957,6 +957,8 @@ pub enum Effect {
     },
     WithdrawPouchAmmo {
         weapon: EntityId,
+        /// The chosen ammo type; `None` is a battery.
+        projectile: Option<i32>,
         hand: Handedness,
     },
     GrabEntity {

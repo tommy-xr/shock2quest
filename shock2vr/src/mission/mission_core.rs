@@ -6775,6 +6775,8 @@ impl MissionCore {
             held[1 - i].filter(|gun| self.magazine_capacity(*gun).is_some())
         });
         self.holsters.pouch_priority = pouch_weapons.map(|weapon| weapon.is_some());
+        self.holsters.pouch_open = self.ammo_pouch.open;
+        self.holsters.on_ammo_fan = self.ammo_pouch.on_outer_badge();
         self.holsters.near_other_target =
             std::array::from_fn(|i| self.ammo_pouch.near[i] || self.chest_slots.near[i].is_some());
         self.holsters.load_poses(asset_cache);
@@ -6826,6 +6828,18 @@ impl MissionCore {
                 })
             })
         });
+        let holds_ammo = held.map(|item| {
+            item.is_some_and(|item| {
+                super::reload::is_ammo_clip(&self.world, item)
+                    || super::reload::is_portable_battery(&self.world, item)
+            })
+        });
+        self.chest_slots.pouch_open = self.ammo_pouch.open;
+        self.chest_slots.pouch_priority = std::array::from_fn(|i| {
+            body_gear
+                && !self.use_mode
+                && (holds_ammo[i] || (held[i].is_none() && pouch_weapons[i].is_some()))
+        });
         let mut chest_actions = self.chest_slots.update(
             &body_input,
             held,
@@ -6844,6 +6858,7 @@ impl MissionCore {
         );
         for i in 0..2 {
             if self.chest_slots.near[i].is_some() {
+                self.ammo_pouch.shoulder_priority[i] = true;
                 shoulder_releases[i] = false;
                 self.shoulder_backpack.near[i] = false;
                 self.shoulder_backpack.entered[i] = false;
@@ -6898,6 +6913,7 @@ impl MissionCore {
             .advance_downloads(tick.elapsed.as_secs_f32());
         self.personal_card.load_pose(asset_cache);
         self.personal_card.device_mode = device_opted_in;
+        self.personal_card.pouch_open = self.ammo_pouch.open;
         let returned_to_belt = self.personal_card.update(
             &body_input,
             self.holsters.body_pose,
@@ -6935,8 +6951,19 @@ impl MissionCore {
             pouch_available[i]
                 .then_some(pouch_weapons[i])
                 .flatten()
-                .and_then(|gun| super::reload::reserve_clip_for_pouch(&self.world, gun))
+                .map_or_else(Vec::new, |gun| {
+                    // The rest only matter once a hand is there to choose.
+                    let palm = [&body_input.left_hand, &body_input.right_hand][i].position;
+                    let choosing = self.holsters.body_pose.is_some_and(|body| {
+                        super::ammo_pouch::reaches(body, self.ammo_pouch.open[i], palm)
+                    });
+                    let shown = if choosing { usize::MAX } else { 1 };
+                    super::reload::pouch_offers(&self.world, gun)
+                        .take(shown)
+                        .collect()
+                })
         });
+        let choice_before = self.ammo_pouch.choice;
         self.ammo_pouch.refusal_flash =
             (self.ammo_pouch.refusal_flash - tick.elapsed.as_secs_f32()).max(0.0);
         let pouch_actions = self.ammo_pouch.update(
@@ -6945,15 +6972,23 @@ impl MissionCore {
             held,
             pouch_available,
             pouch_weapons,
-            held.map(|item| {
-                item.is_some_and(|item| {
-                    super::reload::is_ammo_clip(&self.world, item)
-                        || super::reload::is_portable_battery(&self.world, item)
-                })
-            }),
+            holds_ammo,
             pouch_offers,
             body_gear && !self.use_mode,
         );
+        // Tick as the hand crosses between fanned ammo types.
+        if let Some(i) = self.ammo_pouch.fan_hand()
+            && choice_before[i] != self.ammo_pouch.choice[i]
+        {
+            effects.push(Effect::HandHaptic {
+                hand: if i == 0 {
+                    crate::Handedness::Left
+                } else {
+                    crate::Handedness::Right
+                },
+                pulse: crate::haptics::AMMO_FAN_TICK,
+            });
+        }
         let holster_contents = super::holsters::occupants(&self.world);
         self.interaction
             .set_body_anticipation(std::array::from_fn(|i| {
@@ -6961,7 +6996,7 @@ impl MissionCore {
                     return None;
                 }
                 if self.ammo_pouch.near[i] {
-                    self.ammo_pouch.offers[i].map(|offer| offer.reserve)
+                    self.ammo_pouch.chosen(i).map(|offer| offer.reserve)
                 } else {
                     self.holsters.near[i]
                         .and_then(|slot| holster_contents[slot])
@@ -7246,9 +7281,10 @@ impl MissionCore {
                 hand.trigger_value = 0.0;
             }
             match pouch_actions[i] {
-                Some(super::ammo_pouch::Action::Withdraw { weapon }) => {
+                Some(super::ammo_pouch::Action::Withdraw { weapon, projectile }) => {
                     effects.push(Effect::WithdrawPouchAmmo {
                         weapon,
+                        projectile,
                         hand: if i == 0 {
                             crate::Handedness::Left
                         } else {
@@ -14371,13 +14407,22 @@ impl MissionCore {
                         effects.extend(self.withdraw_chest_item(asset_cache, source, slot, hand));
                     }
                 }
-                Effect::WithdrawPouchAmmo { weapon, hand } => {
+                Effect::WithdrawPouchAmmo {
+                    weapon,
+                    projectile,
+                    hand,
+                } => {
                     if game_options.presentation_mode == crate::PresentationMode::Vr
                         && !self.use_mode
                         && self.player_is_alive()
                         && self.player_controls_enabled
                     {
-                        effects.extend(self.withdraw_pouch_ammo(asset_cache, weapon, hand));
+                        effects.extend(self.withdraw_pouch_ammo(
+                            asset_cache,
+                            weapon,
+                            projectile,
+                            hand,
+                        ));
                     }
                 }
                 Effect::GrabEntity {
@@ -19257,11 +19302,7 @@ impl MissionCore {
                                     icons.get(entity).ok().map(|icon| format!("{}.pcx", icon.0))
                                 })
                         });
-                        let plate = super::body_gear_feedback::badge_frame(
-                            center,
-                            root_rotation,
-                            vec3(0.0, 0.0, 0.0),
-                        );
+                        let plate = super::body_gear_feedback::badge_frame(center, root_rotation);
                         let mut indicator = super::body_gear_feedback::item_badge(
                             icon.as_deref(),
                             contents[slot].map(|_| counts[slot]),
@@ -19276,32 +19317,51 @@ impl MissionCore {
                         scene.extend(indicator);
                     }
                 }
-                if let Some(center) = self.ammo_pouch.world_center(player.pos, player.rotation) {
-                    let readout = self.body_pouch_readout();
-                    let color = super::body_gear_feedback::badge_color(
-                        self.ammo_pouch.near.iter().any(|near| *near),
-                        self.ammo_pouch.incompatible.iter().any(|bad| *bad),
-                        self.ammo_pouch.refusal_flash > 0.0,
-                    );
-                    // Fixed to the same body heading as the chest badges; face
-                    // mostly upward rather than tracking the camera's gaze.
-                    let plate = super::body_gear_feedback::badge_frame(
-                        center,
-                        root_rotation,
-                        vec3(0.0, 0.10, -0.04),
-                    );
-                    let mut objects = super::body_gear_feedback::item_badge(
-                        readout.icon.as_deref(),
-                        readout.count,
-                        color,
-                        plate,
-                        asset_cache,
-                    );
-                    crate::util::tag_render_source(
-                        &mut objects,
-                        crate::util::render_source::PLAYER_HANDS,
-                    );
-                    scene.extend(objects);
+                if let Some(center) = self.ammo_pouch.resting_badge(player.pos, player.rotation) {
+                    let refused = self.ammo_pouch.refusal_flash > 0.0;
+                    // One badge at rest; one per stocked type while a free hand
+                    // is there to choose.
+                    let mut badges: Vec<_> = self
+                        .ammo_pouch
+                        .fan(player.pos, player.rotation)
+                        .into_iter()
+                        .map(|(offer, center, chosen)| {
+                            let icon = offer.projectile.and_then(|projectile| {
+                                crate::hud::get_projectile_ammo_icon(&self.world, projectile)
+                            });
+                            let count = super::reload::reserve_count(&self.world, offer.projectile);
+                            (icon, Some(count), center, chosen, false)
+                        })
+                        .collect();
+                    if badges.is_empty() {
+                        let readout = self.body_pouch_readout();
+                        badges.push((
+                            readout.icon,
+                            readout.count,
+                            center,
+                            self.ammo_pouch.near.iter().any(|near| *near),
+                            self.ammo_pouch.incompatible.iter().any(|bad| *bad),
+                        ));
+                    }
+                    for (icon, count, center, targeted, incompatible) in badges {
+                        let color =
+                            super::body_gear_feedback::badge_color(targeted, incompatible, refused);
+                        // Fixed to the same body heading as the chest badges; face
+                        // mostly upward rather than tracking the camera's gaze.
+                        let plate = super::body_gear_feedback::badge_frame(center, root_rotation);
+                        let mut objects = super::body_gear_feedback::item_badge(
+                            icon.as_deref(),
+                            count,
+                            color,
+                            plate,
+                            asset_cache,
+                        );
+                        crate::util::tag_render_source(
+                            &mut objects,
+                            crate::util::render_source::PLAYER_HANDS,
+                        );
+                        scene.extend(objects);
+                    }
                 }
                 for (name, center, local) in parts {
                     if let Some(model) =
@@ -20216,6 +20276,7 @@ impl MissionCore {
         &mut self,
         asset_cache: &mut AssetCache,
         weapon: EntityId,
+        projectile: Option<i32>,
         hand: crate::Handedness,
     ) -> Vec<Effect> {
         let i = crate::vr_config::hand_slot(hand);
@@ -20225,7 +20286,9 @@ impl MissionCore {
         {
             return vec![];
         }
-        let Some(offer) = super::reload::reserve_clip_for_pouch(&self.world, weapon) else {
+        let Some(offer) = super::reload::pouch_offers(&self.world, weapon)
+            .find(|offer| offer.projectile == projectile)
+        else {
             return vec![];
         };
         let (mut effects, clip) = self.withdraw_inventory_stack(

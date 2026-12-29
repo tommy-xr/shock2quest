@@ -13,6 +13,9 @@ pub const PSI_NAV_TICK: HapticPulse = HapticPulse {
     duration_ms: 12,
 };
 
+/// The hand crossed onto another fanned ammo type.
+pub const AMMO_FAN_TICK: HapticPulse = PSI_NAV_TICK;
+
 pub const SHOULDER_READY: HapticPulse = HapticPulse {
     amplitude: 0.45,
     duration_ms: 60,

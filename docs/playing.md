@@ -37,7 +37,10 @@ the cyber interface's inventory strip and bringing it to the gun. With a
 partially loaded gun in the other hand, matching ammo draws at most the missing
 rounds; the rest stay in your backpack. If the selected reserve runs out, the
 pouch automatically offers another stocked compatible type, showing its icon
-and count. A different type draws a replacement magazine. A full gun still offers a spare clip;
+and count. A different type draws a replacement magazine. Carrying
+several types, reach to the pouch and it fans out one badge per type, with the
+gun's current type at the pouch itself: grip the badge you want and load it to
+switch the gun. A full gun still offers a spare clip;
 tap the clip hand's upper button (**B** on the right, **Y** on the left) to
 cycle through compatible ammo carried in your backpack. Inserting another ammo
 type returns the loaded rounds to your backpack. In the amp's power selector, use that hand's

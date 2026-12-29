@@ -1652,7 +1652,11 @@ is independent of item length and grab radius. The new belt includes the ammo
 pouch; its old separate mesh is removed. The shared body badge shows the
 offered ammo icon and total reserve count above its mouth. When the selected
 reserve is empty, it falls back through the gun’s authored ammo order to the
-next stocked compatible type. Preview/draw never changes loaded rounds; normal
+next stocked compatible type. With several types stocked, a free hand at the
+pouch opens a fan (`ammo_pouch::badge_center`): the default offer stays put and
+the rest arc about 20 cm in front. The badge nearest the hand is what a grip
+draws. While the fan is open the reach extends just around its outer badges, and
+the belt holds its heading while a hand is on one. Preview/draw never changes loaded rounds; normal
 clip insertion performs the type switch and returns the previous rounds.
 
 ### VR chest quick slots

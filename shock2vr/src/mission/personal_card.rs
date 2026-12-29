@@ -36,6 +36,8 @@ pub(crate) fn requires_scan(world: &World, entity: EntityId) -> bool {
 pub(super) struct PersonalCard {
     pub center: Option<Vector3<f32>>,
     pub device_mode: bool,
+    /// Per hand: places in its open ammo fan; 0 while closed.
+    pub pouch_open: [usize; 2],
     pub hand: Option<usize>,
     belt_yaw: f32,
     rest_pose: crate::vr_belt::BeltCardPose,
@@ -59,6 +61,7 @@ impl Default for PersonalCard {
         Self {
             center: None,
             device_mode: false,
+            pouch_open: [0; 2],
             hand: None,
             belt_yaw: 0.0,
             rest_pose: Default::default(),
@@ -189,8 +192,12 @@ impl PersonalCard {
                         <= 0.05 / crate::world_scale::meters_per_world_unit()
                             + super::body_inventory::hand_radius()
                         && body.is_none_or(|body| {
-                            (hand.position - center).magnitude2()
-                                < (hand.position - super::ammo_pouch::center_for(body)).magnitude2()
+                            (hand.position - center).magnitude()
+                                < super::ammo_pouch::nearest_distance(
+                                    body,
+                                    self.pouch_open[i],
+                                    hand.position,
+                                )
                         })
                 })
             {
@@ -476,6 +483,16 @@ mod tests {
             yaw: 0.0,
         };
         (PersonalCard::default(), input, body)
+    }
+    #[test]
+    fn a_closed_pouch_leaves_the_card_to_the_palm_nearer_it() {
+        let (mut card, mut input, body) = fixture();
+        input.left_hand.position =
+            body.head + vec3(-0.06, -0.49, -0.004) / crate::world_scale::meters_per_world_unit();
+        card.update(&input, Some(body), [true; 2], true);
+        input.left_hand.squeeze_value = 1.0;
+        card.update(&input, Some(body), [true; 2], true);
+        assert_eq!(card.hand, Some(0));
     }
     #[test]
     fn landscape_card_follows_body_heading_without_claiming_pouch_center() {
